@@ -1,3 +1,4 @@
+use crate::reload::{ReloadBlockState, ReloadReceiver};
 use mcore_engine::{ProcessError, SineEngine};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -19,6 +20,10 @@ pub struct RenderBlockReport {
     pub started_notes: u64,
     pub stolen_voices: u64,
     pub completed_loops: u64,
+    pub applied_reloads: u64,
+    pub boundary_fallbacks: u64,
+    pub last_reload_generation: u64,
+    pub last_reload_frame: i64,
     pub state: RenderState,
 }
 
@@ -27,10 +32,27 @@ pub struct RealtimeRenderer {
     mode: PlaybackMode,
     end_frame: i64,
     finished: bool,
+    reload: Option<ReloadReceiver>,
 }
 
 impl RealtimeRenderer {
     pub fn new(engine: SineEngine, mode: PlaybackMode) -> Result<Self, RendererConfigError> {
+        Self::from_parts(engine, mode, None)
+    }
+
+    pub fn with_reload(
+        engine: SineEngine,
+        mode: PlaybackMode,
+        reload: ReloadReceiver,
+    ) -> Result<Self, RendererConfigError> {
+        Self::from_parts(engine, mode, Some(reload))
+    }
+
+    fn from_parts(
+        engine: SineEngine,
+        mode: PlaybackMode,
+        reload: Option<ReloadReceiver>,
+    ) -> Result<Self, RendererConfigError> {
         let end_frame = engine
             .snapshot()
             .end_frame()
@@ -43,6 +65,7 @@ impl RealtimeRenderer {
             mode,
             end_frame,
             finished: false,
+            reload,
         })
     }
 
@@ -80,8 +103,24 @@ impl RealtimeRenderer {
         let mut started_notes = 0u64;
         let mut stolen_voices = 0u64;
         let mut completed_loops = 0u64;
+        let mut reload_state = ReloadBlockState::default();
 
-        while offset < left.len() && !self.finished {
+        if let Some(reload) = &mut self.reload {
+            reload.begin_block(&self.engine);
+        }
+
+        while offset < left.len() {
+            let applied = self.apply_reload_if_due()?;
+            if applied.applied > 0 {
+                reload_state.applied += applied.applied;
+                reload_state.boundary_fallbacks += applied.boundary_fallbacks;
+                reload_state.last_generation = applied.last_generation;
+                reload_state.last_frame = applied.last_frame;
+            }
+            if self.finished {
+                break;
+            }
+
             if self.engine.frame() >= self.end_frame {
                 match self.mode {
                     PlaybackMode::Once => {
@@ -90,6 +129,9 @@ impl RealtimeRenderer {
                     }
                     PlaybackMode::Loop => {
                         self.engine.reset();
+                        if let Some(reload) = &mut self.reload {
+                            reload.transport_reset(&self.engine);
+                        }
                         completed_loops += 1;
                     }
                 }
@@ -101,6 +143,13 @@ impl RealtimeRenderer {
                 Ok(remaining) => available.min(remaining),
                 Err(_) => available,
             };
+            let engine_frames = self
+                .reload
+                .as_ref()
+                .and_then(|reload| reload.frames_until_apply(self.engine.frame()))
+                .map_or(engine_frames, |until_reload| {
+                    engine_frames.min(until_reload)
+                });
             if engine_frames == 0 {
                 continue;
             }
@@ -119,6 +168,9 @@ impl RealtimeRenderer {
                 PlaybackMode::Once => self.finished = true,
                 PlaybackMode::Loop => {
                     self.engine.reset();
+                    if let Some(reload) = &mut self.reload {
+                        reload.transport_reset(&self.engine);
+                    }
                     completed_loops += 1;
                 }
             }
@@ -130,8 +182,28 @@ impl RealtimeRenderer {
             started_notes,
             stolen_voices,
             completed_loops,
+            applied_reloads: reload_state.applied,
+            boundary_fallbacks: reload_state.boundary_fallbacks,
+            last_reload_generation: reload_state.last_generation,
+            last_reload_frame: reload_state.last_frame,
             state: self.state(),
         })
+    }
+
+    fn apply_reload_if_due(&mut self) -> Result<ReloadBlockState, ProcessError> {
+        let Some(reload) = &mut self.reload else {
+            return Ok(ReloadBlockState::default());
+        };
+        let state = reload.apply_if_due(&mut self.engine)?;
+        if state.applied > 0 {
+            self.end_frame = self
+                .engine
+                .snapshot()
+                .end_frame()
+                .expect("prepared reloads cannot be empty");
+            self.finished = false;
+        }
+        Ok(state)
     }
 }
 
@@ -157,6 +229,7 @@ impl std::error::Error for RendererConfigError {}
 #[cfg(test)]
 mod tests {
     use super::{PlaybackMode, RealtimeRenderer, RenderState};
+    use crate::{PreparedReload, ReloadBoundary, reload_channel};
     use mcore_domain::{
         BipolarValue, Bus, BusId, Clock, ClockId, EventId, Frequency, Instrument, InstrumentId,
         InstrumentKind, Meter, MusicalDuration, MusicalTime, NoteEvent, Pitch, ProjectDocument,
@@ -167,7 +240,7 @@ mod tests {
     use mcore_scheduler::{SampleRate, prepare_snapshot};
     use std::sync::Arc;
 
-    fn renderer(mode: PlaybackMode) -> RealtimeRenderer {
+    fn engine_with_duration(duration: Rational) -> SineEngine {
         let clock_id = ClockId::parse("clock:main").expect("valid id");
         let tuning_id = TuningId::parse("tuning:test").expect("valid id");
         let instrument_id = InstrumentId::parse("instrument:sine").expect("valid id");
@@ -209,11 +282,7 @@ mod tests {
                 vec![NoteEvent::new(
                     EventId::parse("event:one").expect("valid id"),
                     MusicalTime::new(clock_id, Rational::ZERO, TimeUnit::Beats),
-                    MusicalDuration::new(
-                        Rational::new(1, 100).expect("valid duration"),
-                        TimeUnit::Beats,
-                    )
-                    .expect("positive duration"),
+                    MusicalDuration::new(duration, TimeUnit::Beats).expect("positive duration"),
                     Pitch::Degree {
                         tuning: tuning_id,
                         degree: 0,
@@ -228,7 +297,11 @@ mod tests {
             SampleRate::new(1_000).expect("valid sample rate"),
         )
         .expect("document schedules");
-        let engine = SineEngine::new(Arc::new(snapshot), 4).expect("engine");
+        SineEngine::new(Arc::new(snapshot), 4).expect("engine")
+    }
+
+    fn renderer(mode: PlaybackMode) -> RealtimeRenderer {
+        let engine = engine_with_duration(Rational::new(1, 100).expect("valid test duration"));
         RealtimeRenderer::new(engine, mode).expect("renderer")
     }
 
@@ -262,5 +335,81 @@ mod tests {
         assert_eq!(report.completed_loops, 2);
         assert_eq!(report.state, RenderState::Playing);
         assert_eq!(renderer.frame(), 5);
+    }
+
+    #[test]
+    fn next_block_reload_is_applied_and_retired_outside_the_renderer() {
+        let engine = engine_with_duration(Rational::from_integer(2));
+        let replacement = Arc::new(
+            engine_with_duration(Rational::from_integer(3))
+                .snapshot()
+                .clone(),
+        );
+        let (mut publisher, receiver) = reload_channel();
+        publisher
+            .try_publish(
+                PreparedReload::new(1, replacement, ReloadBoundary::NextBlock)
+                    .expect("valid reload"),
+            )
+            .expect("single slot is free");
+        let mut renderer =
+            RealtimeRenderer::with_reload(engine, PlaybackMode::Loop, receiver).expect("renderer");
+        let mut left = [0.0; 64];
+        let mut right = [0.0; 64];
+
+        let report = renderer
+            .process_stereo(&mut left, &mut right)
+            .expect("reload block renders");
+        let retired = publisher.poll_applied().expect("old snapshot is returned");
+
+        assert_eq!(report.applied_reloads, 1);
+        assert_eq!(report.last_reload_generation, 1);
+        assert_eq!(report.last_reload_frame, 0);
+        assert_eq!(retired.generation(), 1);
+        assert_eq!(retired.frame(), 0);
+        assert!(!retired.used_boundary_fallback());
+    }
+
+    #[test]
+    fn beat_reload_splits_a_block_at_the_exact_sample_boundary() {
+        let mut engine = engine_with_duration(Rational::from_integer(2));
+        let replacement = Arc::new(
+            engine_with_duration(Rational::from_integer(3))
+                .snapshot()
+                .clone(),
+        );
+        let mut lead_left = vec![0.0; 750];
+        let mut lead_right = vec![0.0; 750];
+        engine
+            .process_block(&mut lead_left, &mut lead_right)
+            .expect("lead-in renders");
+
+        let (mut publisher, receiver) = reload_channel();
+        publisher
+            .try_publish(
+                PreparedReload::new(
+                    7,
+                    replacement,
+                    ReloadBoundary::NextBeat(ClockId::parse("clock:main").expect("valid clock id")),
+                )
+                .expect("valid reload"),
+            )
+            .expect("single slot is free");
+        let mut renderer =
+            RealtimeRenderer::with_reload(engine, PlaybackMode::Loop, receiver).expect("renderer");
+        let mut left = vec![0.0; 500];
+        let mut right = vec![0.0; 500];
+
+        let report = renderer
+            .process_stereo(&mut left, &mut right)
+            .expect("cross-boundary block renders");
+        let retired = publisher.poll_applied().expect("old snapshot is returned");
+
+        assert_eq!(report.engine_frames, 500);
+        assert_eq!(report.applied_reloads, 1);
+        assert_eq!(report.last_reload_generation, 7);
+        assert_eq!(report.last_reload_frame, 1_000);
+        assert_eq!(retired.frame(), 1_000);
+        assert_eq!(renderer.frame(), 1_250);
     }
 }

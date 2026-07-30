@@ -10,4 +10,4 @@ mod headless;
 mod sine;
 
 pub use headless::{HeadlessBackend, HeadlessError, HeadlessReport};
-pub use sine::{EngineConfigError, ProcessError, ProcessReport, SineEngine};
+pub use sine::{EngineConfigError, ProcessError, ProcessReport, SineEngine, SnapshotSwapError};

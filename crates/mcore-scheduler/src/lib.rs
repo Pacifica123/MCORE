@@ -11,8 +11,8 @@ mod pitch;
 mod time;
 
 use mcore_domain::{
-    BipolarValue, BusId, DocumentError, EventId, InstrumentId, InstrumentKind, ProjectDocument,
-    RationalError, TrackId, UnitValue,
+    BipolarValue, BusId, ClockId, DocumentError, EventId, InstrumentId, InstrumentKind,
+    ProjectDocument, Rational, RationalError, TrackId, UnitValue,
 };
 pub use pitch::PitchResolutionError;
 use pitch::resolve_pitch;
@@ -21,8 +21,8 @@ use std::error::Error;
 use std::f64::consts::{FRAC_PI_4, TAU};
 use std::fmt;
 use std::num::NonZeroU32;
-use time::ClockTable;
 pub use time::FrameBoundaryError;
+use time::{ClockBoundaryGrid, ClockTable};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SampleRate(NonZeroU32);
@@ -121,6 +121,7 @@ impl ScheduledNote {
 pub struct ExecutionSnapshot {
     sample_rate: SampleRate,
     notes: Vec<ScheduledNote>,
+    clock_boundaries: Vec<ClockBoundaryGrid>,
     first_frame: Option<i64>,
     end_frame: Option<i64>,
 }
@@ -145,6 +146,102 @@ impl ExecutionSnapshot {
     pub fn is_empty(&self) -> bool {
         self.notes.is_empty()
     }
+
+    pub fn has_clock(&self, clock_id: &ClockId) -> bool {
+        self.clock_boundaries
+            .iter()
+            .any(|grid| &grid.clock_id == clock_id)
+    }
+
+    pub fn next_clock_boundary(
+        &self,
+        clock_id: &ClockId,
+        unit: ClockBoundaryUnit,
+        at_or_after_frame: i64,
+    ) -> Result<i64, ClockBoundaryError> {
+        let grid = self
+            .clock_boundaries
+            .iter()
+            .find(|grid| &grid.clock_id == clock_id)
+            .ok_or_else(|| ClockBoundaryError::MissingClock(clock_id.clone()))?;
+        let local_beats = match unit {
+            ClockBoundaryUnit::Beat => 1,
+            ClockBoundaryUnit::Bar | ClockBoundaryUnit::Cycle => i64::from(grid.beats_per_cycle),
+        };
+        let period = grid
+            .beat_frames
+            .checked_mul(Rational::from_integer(local_beats))
+            .map_err(ClockBoundaryError::Arithmetic)?;
+        let distance = Rational::from_integer(at_or_after_frame)
+            .checked_sub(grid.phase_frames)
+            .map_err(ClockBoundaryError::Arithmetic)?;
+        let index = if distance.is_positive() {
+            ceil_positive(
+                distance
+                    .checked_div(period)
+                    .map_err(ClockBoundaryError::Arithmetic)?,
+            )?
+        } else {
+            0
+        };
+        let exact = grid
+            .phase_frames
+            .checked_add(
+                period
+                    .checked_mul(Rational::from_integer(index))
+                    .map_err(ClockBoundaryError::Arithmetic)?,
+            )
+            .map_err(ClockBoundaryError::Arithmetic)?;
+        time::round_frame(exact).map_err(|_| ClockBoundaryError::OutsideTimeline)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClockBoundaryUnit {
+    Beat,
+    Bar,
+    Cycle,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ClockBoundaryError {
+    MissingClock(ClockId),
+    Arithmetic(RationalError),
+    OutsideTimeline,
+}
+
+impl fmt::Display for ClockBoundaryError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingClock(clock_id) => {
+                write!(formatter, "execution snapshot has no clock {clock_id}")
+            }
+            Self::Arithmetic(error) => {
+                write!(
+                    formatter,
+                    "cannot calculate an exact clock boundary: {error}"
+                )
+            }
+            Self::OutsideTimeline => write!(formatter, "clock boundary lies outside i64 frames"),
+        }
+    }
+}
+
+impl Error for ClockBoundaryError {}
+
+fn ceil_positive(value: Rational) -> Result<i64, ClockBoundaryError> {
+    debug_assert!(value.is_positive());
+    let numerator = u128::from(value.numerator().unsigned_abs());
+    let denominator = u128::from(value.denominator());
+    let quotient = numerator / denominator;
+    let rounded = if numerator % denominator == 0 {
+        quotient
+    } else {
+        quotient
+            .checked_add(1)
+            .ok_or(ClockBoundaryError::OutsideTimeline)?
+    };
+    i64::try_from(rounded).map_err(|_| ClockBoundaryError::OutsideTimeline)
 }
 
 pub fn prepare_snapshot(
@@ -156,6 +253,7 @@ pub fn prepare_snapshot(
         .map_err(ScheduleError::InvalidDocument)?;
 
     let clocks = ClockTable::new(&document.clocks, sample_rate)?;
+    let clock_boundaries = clocks.boundary_grids(&document.clocks)?;
     let tunings = document
         .tunings
         .iter()
@@ -254,6 +352,7 @@ pub fn prepare_snapshot(
     Ok(ExecutionSnapshot {
         sample_rate,
         notes: scheduled,
+        clock_boundaries,
         first_frame,
         end_frame,
     })
@@ -366,7 +465,7 @@ impl Error for ScheduleError {
 
 #[cfg(test)]
 mod tests {
-    use super::{SampleRate, prepare_snapshot};
+    use super::{ClockBoundaryUnit, SampleRate, prepare_snapshot};
     use mcore_domain::{
         BipolarValue, Bus, BusId, Clock, ClockId, ClockRelation, EventId, Frequency, Instrument,
         InstrumentId, InstrumentKind, Meter, MusicalDuration, MusicalTime, NoteEvent, Pitch,
@@ -500,6 +599,78 @@ mod tests {
         )
         .expect("schedule must compile");
         assert_eq!(snapshot.notes()[0].start_frame(), 8_000);
+    }
+
+    #[test]
+    fn derived_clock_boundaries_keep_exact_rate_and_phase() {
+        let child_id = ClockId::parse("clock:child").expect("valid clock id");
+        let tuning_id = TuningId::parse("tuning:nineteen").expect("valid tuning id");
+        let document = document_with_notes(
+            fraction(5, 7),
+            fraction(1, 3),
+            Rational::from_integer(120),
+            vec![note(
+                "event:boundary",
+                &child_id,
+                Rational::ZERO,
+                Rational::ONE,
+                &tuning_id,
+                0,
+            )],
+        );
+        let snapshot = prepare_snapshot(
+            &document,
+            SampleRate::new(48_000).expect("valid sample rate"),
+        )
+        .expect("valid schedule");
+
+        assert_eq!(
+            snapshot.next_clock_boundary(&child_id, ClockBoundaryUnit::Beat, 0),
+            Ok(8_000)
+        );
+        assert_eq!(
+            snapshot.next_clock_boundary(&child_id, ClockBoundaryUnit::Beat, 8_001),
+            Ok(41_600)
+        );
+        assert_eq!(
+            snapshot.next_clock_boundary(&child_id, ClockBoundaryUnit::Cycle, 0),
+            Ok(8_000)
+        );
+        assert_eq!(
+            snapshot.next_clock_boundary(&child_id, ClockBoundaryUnit::Cycle, 8_001),
+            Ok(243_200)
+        );
+    }
+
+    #[test]
+    fn missing_clock_boundary_is_reported_without_guessing() {
+        let child_id = ClockId::parse("clock:child").expect("valid clock id");
+        let tuning_id = TuningId::parse("tuning:nineteen").expect("valid tuning id");
+        let document = document_with_notes(
+            Rational::ONE,
+            Rational::ZERO,
+            Rational::from_integer(120),
+            vec![note(
+                "event:boundary",
+                &child_id,
+                Rational::ZERO,
+                Rational::ONE,
+                &tuning_id,
+                0,
+            )],
+        );
+        let snapshot = prepare_snapshot(
+            &document,
+            SampleRate::new(48_000).expect("valid sample rate"),
+        )
+        .expect("valid schedule");
+        let missing = ClockId::parse("clock:missing").expect("valid clock id");
+
+        assert!(
+            snapshot
+                .next_clock_boundary(&missing, ClockBoundaryUnit::Beat, 0)
+                .is_err()
+        );
     }
 
     #[test]

@@ -9,8 +9,13 @@
 #[cfg(feature = "jack-backend")]
 mod jack_backend;
 mod pipewire_backend;
+mod reload;
 mod renderer;
 
+pub use reload::{
+    AppliedReload, PreparedReload, ReloadBoundary, ReloadConfigError, ReloadPublisher,
+    ReloadReceiver, reload_channel,
+};
 pub use renderer::{
     PlaybackMode, RealtimeRenderer, RenderBlockReport, RenderState, RendererConfigError,
 };
@@ -170,6 +175,8 @@ pub struct RealtimeCounterSnapshot {
     pub started_notes: u64,
     pub stolen_voices: u64,
     pub completed_loops: u64,
+    pub applied_reloads: u64,
+    pub boundary_fallbacks: u64,
 }
 
 #[derive(Debug, Default)]
@@ -182,6 +189,8 @@ pub(crate) struct RealtimeCounters {
     started_notes: AtomicU64,
     stolen_voices: AtomicU64,
     completed_loops: AtomicU64,
+    applied_reloads: AtomicU64,
+    boundary_fallbacks: AtomicU64,
 }
 
 impl RealtimeCounters {
@@ -197,6 +206,10 @@ impl RealtimeCounters {
             .fetch_add(report.stolen_voices, Ordering::Relaxed);
         self.completed_loops
             .fetch_add(report.completed_loops, Ordering::Relaxed);
+        self.applied_reloads
+            .fetch_add(report.applied_reloads, Ordering::Relaxed);
+        self.boundary_fallbacks
+            .fetch_add(report.boundary_fallbacks, Ordering::Relaxed);
     }
 
     pub(crate) fn record_underrun(&self) {
@@ -223,6 +236,8 @@ impl RealtimeCounters {
             started_notes: self.started_notes.load(Ordering::Relaxed),
             stolen_voices: self.stolen_voices.load(Ordering::Relaxed),
             completed_loops: self.completed_loops.load(Ordering::Relaxed),
+            applied_reloads: self.applied_reloads.load(Ordering::Relaxed),
+            boundary_fallbacks: self.boundary_fallbacks.load(Ordering::Relaxed),
         }
     }
 }

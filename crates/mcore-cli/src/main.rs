@@ -3,6 +3,7 @@ use mcore_audio::{
 };
 use mcore_domain::{EXPERIMENTAL_FORMAT_VERSION, ProjectDocument, Rational};
 use mcore_engine::{HeadlessBackend, SineEngine};
+use mcore_live::{LiveEvent, LiveSession, LiveStartError, ReloadPolicy};
 use mcore_project::{Diagnostic, ProjectWatchEvent, ProjectWatcher, load_project};
 use mcore_scheduler::{ExecutionSnapshot, SampleRate, prepare_snapshot};
 use std::env;
@@ -23,6 +24,7 @@ MCORE — Music Computational Orchestration and Rhythmic Engine
 
 Usage:
   mcore check [PROJECT]                 Parse and validate a project folder
+  mcore live [PROJECT] [OPTIONS]        Play and apply external-editor changes
   mcore play [PROJECT] [OPTIONS]        Play through PipeWire or JACK
   mcore probe [PROJECT] [OPTIONS]       Schedule and run the headless synth
   mcore watch [PROJECT] [--poll-ms N]   Watch external-editor changes
@@ -42,6 +44,15 @@ Play options:
   --voices N         Preallocated sine voices (default: 64)
   --loop             Repeat until Enter is pressed
 
+Live options:
+  --backend NAME     auto, pipewire, or jack (default: auto)
+  --sample-rate N    Requested rate; PipeWire default is 48000
+  --block-size N     Requested block; PipeWire default is 256
+  --voices N         Preallocated sine voices (default: 64)
+  --poll-ms N        File polling interval (default: 250)
+  --apply BOUNDARY   block, beat[:CLOCK], bar[:CLOCK], or cycle:CLOCK
+                     (default: bar of the first root clock)
+
 PROJECT defaults to the current directory. JACK owns its server geometry, so
 explicit rate/block requests must match it. Probe never opens an audio device.
 ";
@@ -51,6 +62,15 @@ enum Command {
     Check(PathBuf),
     Contracts,
     Help,
+    Live {
+        project: PathBuf,
+        backend: BackendKind,
+        sample_rate: Option<u32>,
+        block_frames: Option<usize>,
+        maximum_voices: usize,
+        poll_ms: u64,
+        policy: ReloadPolicy,
+    },
     Play {
         project: PathBuf,
         backend: BackendKind,
@@ -85,11 +105,80 @@ fn parse_command(arguments: &[String]) -> Result<Command, String> {
             Some([project]) => Ok(Command::Check(PathBuf::from(project))),
             _ => Err("check accepts at most one PROJECT argument".to_owned()),
         },
+        "live" => parse_live(&arguments[1..]),
         "play" => parse_play(&arguments[1..]),
         "probe" => parse_probe(&arguments[1..]),
         "watch" => parse_watch(&arguments[1..]),
         other => Err(format!("unknown command {other:?}")),
     }
+}
+
+fn parse_live(arguments: &[String]) -> Result<Command, String> {
+    let mut project = None;
+    let mut backend = BackendKind::Auto;
+    let mut sample_rate = None;
+    let mut block_frames = None;
+    let mut maximum_voices = DEFAULT_MAXIMUM_VOICES;
+    let mut poll_ms = DEFAULT_POLL_MILLISECONDS;
+    let mut policy = ReloadPolicy::default();
+    let mut index = 0;
+
+    while index < arguments.len() {
+        match arguments[index].as_str() {
+            "--backend" => {
+                let raw = arguments
+                    .get(index + 1)
+                    .ok_or_else(|| "--backend requires a name".to_owned())?;
+                backend = raw.parse()?;
+                index += 2;
+            }
+            "--sample-rate" => {
+                sample_rate = Some(parse_positive_option(arguments, index, "--sample-rate")?);
+                index += 2;
+            }
+            "--block-size" => {
+                block_frames = Some(parse_positive_option(arguments, index, "--block-size")?);
+                index += 2;
+            }
+            "--voices" => {
+                maximum_voices = parse_positive_option(arguments, index, "--voices")?;
+                index += 2;
+            }
+            "--poll-ms" => {
+                poll_ms = parse_positive_option(arguments, index, "--poll-ms")?;
+                index += 2;
+            }
+            "--apply" => {
+                let raw = arguments
+                    .get(index + 1)
+                    .ok_or_else(|| "--apply requires a boundary".to_owned())?;
+                policy = raw.parse()?;
+                index += 2;
+            }
+            option if option.starts_with('-') => {
+                return Err(format!("unknown live option {option:?}"));
+            }
+            value if project.is_some() => {
+                return Err(format!(
+                    "live accepts at most one PROJECT argument; unexpected {value:?}"
+                ));
+            }
+            value => {
+                project = Some(PathBuf::from(value));
+                index += 1;
+            }
+        }
+    }
+
+    Ok(Command::Live {
+        project: project.unwrap_or_else(|| PathBuf::from(".")),
+        backend,
+        sample_rate,
+        block_frames,
+        maximum_voices,
+        poll_ms,
+        policy,
+    })
 }
 
 fn parse_play(arguments: &[String]) -> Result<Command, String> {
@@ -261,6 +350,25 @@ fn main() -> ExitCode {
         Command::Version => println!("mcore {}", env!("CARGO_PKG_VERSION")),
         Command::Contracts => print_contracts(),
         Command::Check(project) => return check_project(project),
+        Command::Live {
+            project,
+            backend,
+            sample_rate,
+            block_frames,
+            maximum_voices,
+            poll_ms,
+            policy,
+        } => {
+            return live_project(
+                project,
+                backend,
+                sample_rate,
+                block_frames,
+                maximum_voices,
+                poll_ms,
+                policy,
+            );
+        }
         Command::Play {
             project,
             backend,
@@ -289,6 +397,170 @@ fn main() -> ExitCode {
         Command::Watch { project, poll_ms } => return watch_project(project, poll_ms),
     }
     ExitCode::SUCCESS
+}
+
+fn live_project(
+    project: PathBuf,
+    backend: BackendKind,
+    requested_sample_rate: Option<u32>,
+    requested_block_frames: Option<usize>,
+    maximum_voices: usize,
+    poll_ms: u64,
+    policy: ReloadPolicy,
+) -> ExitCode {
+    let request = match OutputRequest::new(backend, requested_sample_rate, requested_block_frames) {
+        Ok(request) => request,
+        Err(error) => {
+            eprintln!("invalid output configuration: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let output = match open_output(request) {
+        Ok(output) => output,
+        Err(error) => {
+            eprintln!("cannot open audio output: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let descriptor = output.descriptor();
+    let sample_rate = match SampleRate::new(descriptor.sample_rate) {
+        Ok(sample_rate) => sample_rate,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let stop = StopToken::new();
+    let mut session = match LiveSession::start(
+        &project,
+        sample_rate,
+        policy,
+        Duration::from_millis(poll_ms),
+        stop.clone(),
+    ) {
+        Ok(session) => session,
+        Err(LiveStartError::Project(diagnostics)) => {
+            print_diagnostics(&diagnostics);
+            return ExitCode::FAILURE;
+        }
+        Err(error) => {
+            eprintln!("cannot start live session: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    print_schedule_summary(
+        session.initial_project().document(),
+        session.initial_snapshot(),
+    );
+    let engine = match SineEngine::new(Arc::clone(session.initial_snapshot()), maximum_voices) {
+        Ok(engine) => engine,
+        Err(error) => {
+            eprintln!("cannot create synth engine: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let renderer = match RealtimeRenderer::with_reload(
+        engine,
+        PlaybackMode::Loop,
+        session.take_reload_receiver(),
+    ) {
+        Ok(renderer) => renderer,
+        Err(error) => {
+            eprintln!("cannot create live transport: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let events = session.take_events();
+    let logger = thread::spawn(move || log_live_events(events));
+
+    println!(
+        "LIVE {} via {} ({}) @ {} Hz, {} frame block, {} voices; apply {}; poll {} ms",
+        session.initial_project().document().metadata.title,
+        descriptor.backend,
+        descriptor.implementation,
+        descriptor.sample_rate,
+        descriptor.block_frames,
+        maximum_voices,
+        session.boundary(),
+        poll_ms
+    );
+    println!("edit the project in an external editor; press Enter to stop");
+    arm_enter_stop(stop.clone());
+
+    let playback = output.play(renderer, stop.clone());
+    stop.request_stop();
+    let worker = session.finish();
+    let logger_result = logger.join();
+
+    if let Err(error) = worker {
+        eprintln!("{error}");
+        return ExitCode::FAILURE;
+    }
+    if logger_result.is_err() {
+        eprintln!("live diagnostic thread panicked");
+        return ExitCode::FAILURE;
+    }
+    let report = match playback {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("live playback failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "STOP {} block(s), {} output frame(s), {} note start(s), {} reload(s), {} boundary fallback(s), {} underrun(s), {} completed loop(s){}",
+        report.counters.blocks,
+        report.counters.output_frames,
+        report.counters.started_notes,
+        report.counters.applied_reloads,
+        report.counters.boundary_fallbacks,
+        report.counters.underruns,
+        report.counters.completed_loops,
+        if report.stopped { ", requested" } else { "" }
+    );
+    ExitCode::SUCCESS
+}
+
+fn log_live_events(events: std::sync::mpsc::Receiver<LiveEvent>) {
+    for event in events {
+        match event {
+            LiveEvent::Compiled {
+                generation,
+                note_count,
+            } => println!("LIVE compiled generation {generation}: {note_count} note(s)"),
+            LiveEvent::Prepared {
+                generation,
+                note_count,
+                boundary,
+            } => println!(
+                "LIVE prepared generation {generation}: {note_count} note(s), waiting for {boundary}"
+            ),
+            LiveEvent::Applied {
+                generation,
+                frame,
+                boundary_fallback,
+            } => {
+                println!("LIVE applied generation {generation} at frame {frame}");
+                if boundary_fallback {
+                    eprintln!(
+                        "LIVE boundary metadata was unavailable; generation {generation} used the next block"
+                    );
+                }
+            }
+            LiveEvent::Superseded { generation } => {
+                println!("LIVE superseded pending generation {generation} with a newer valid edit")
+            }
+            LiveEvent::SourceRejected { diagnostics } => {
+                print_diagnostics(&diagnostics);
+                eprintln!("LIVE edit rejected; the active snapshot keeps playing");
+            }
+            LiveEvent::ScheduleRejected { reason } => {
+                eprintln!("LIVE edit rejected by scheduler: {reason}");
+                eprintln!("LIVE the active snapshot keeps playing");
+            }
+            LiveEvent::Stopped => {}
+        }
+    }
 }
 
 fn play_project(
@@ -570,6 +842,7 @@ fn print_contracts() {
     println!("synth: preallocated polyphonic sine voices with headless probing");
     println!("output: PipeWire-first stereo playback with JACK fallback");
     println!("transport: play once or loop with atomic stop request");
+    println!("live reload: background compile with block/beat/bar/cycle handoff");
     println!("audio input: intentionally outside the product boundary");
     println!("built-in AI: intentionally absent");
 }
@@ -578,8 +851,9 @@ fn print_contracts() {
 mod tests {
     use super::{
         BackendKind, Command, DEFAULT_BLOCK_FRAMES, DEFAULT_MAXIMUM_VOICES,
-        DEFAULT_POLL_MILLISECONDS, DEFAULT_SAMPLE_RATE, parse_command,
+        DEFAULT_POLL_MILLISECONDS, DEFAULT_SAMPLE_RATE, ReloadPolicy, parse_command,
     };
+    use mcore_domain::ClockId;
     use std::path::PathBuf;
 
     fn arguments(items: &[&str]) -> Vec<String> {
@@ -676,6 +950,55 @@ mod tests {
                 block_frames: Some(512),
                 maximum_voices: 31,
                 looping: true,
+            })
+        );
+    }
+
+    #[test]
+    fn live_defaults_to_bar_boundary_and_continuous_looping() {
+        assert_eq!(
+            parse_command(&arguments(&["live", "examples/first-pulse"])),
+            Ok(Command::Live {
+                project: PathBuf::from("examples/first-pulse"),
+                backend: BackendKind::Auto,
+                sample_rate: None,
+                block_frames: None,
+                maximum_voices: DEFAULT_MAXIMUM_VOICES,
+                poll_ms: DEFAULT_POLL_MILLISECONDS,
+                policy: ReloadPolicy::NextBar(None),
+            })
+        );
+    }
+
+    #[test]
+    fn live_accepts_an_explicit_clock_cycle_and_geometry() {
+        assert_eq!(
+            parse_command(&arguments(&[
+                "live",
+                "--backend",
+                "pipewire",
+                "--sample-rate",
+                "44100",
+                "--block-size",
+                "128",
+                "--voices",
+                "32",
+                "--poll-ms",
+                "50",
+                "--apply",
+                "cycle:five",
+                "examples/first-pulse",
+            ])),
+            Ok(Command::Live {
+                project: PathBuf::from("examples/first-pulse"),
+                backend: BackendKind::PipeWire,
+                sample_rate: Some(44_100),
+                block_frames: Some(128),
+                maximum_voices: 32,
+                poll_ms: 50,
+                policy: ReloadPolicy::NextCycle(
+                    ClockId::parse("clock:five").expect("valid clock id")
+                ),
             })
         );
     }

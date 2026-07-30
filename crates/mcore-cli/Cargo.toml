@@ -19,6 +19,7 @@ jack-backend = ["mcore-audio/jack-backend"]
 mcore-audio = { path = "../mcore-audio" }
 mcore-domain = { path = "../mcore-domain" }
 mcore-engine = { path = "../mcore-engine" }
+mcore-live = { path = "../mcore-live" }
 mcore-project = { path = "../mcore-project" }
 mcore-scheduler = { path = "../mcore-scheduler" }
 

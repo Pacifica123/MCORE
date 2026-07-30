@@ -14,6 +14,14 @@ struct ClockTiming {
     meter: Meter,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ClockBoundaryGrid {
+    pub(crate) clock_id: ClockId,
+    pub(crate) phase_frames: Rational,
+    pub(crate) beat_frames: Rational,
+    pub(crate) beats_per_cycle: u16,
+}
+
 pub(crate) struct ClockTable {
     sample_rate: SampleRate,
     timings: HashMap<String, ClockTiming>,
@@ -77,6 +85,27 @@ impl ClockTable {
             TimeUnit::Seconds => self.seconds_to_frames(duration.value()),
             TimeUnit::Samples => Ok(duration.value()),
         }
+    }
+
+    pub(crate) fn boundary_grids(
+        &self,
+        clocks: &[Clock],
+    ) -> Result<Vec<ClockBoundaryGrid>, ScheduleError> {
+        let mut grids = Vec::with_capacity(clocks.len());
+        for clock in clocks {
+            let timing = self.timing(clock.id())?;
+            grids.push(ClockBoundaryGrid {
+                clock_id: clock.id().clone(),
+                phase_frames: self
+                    .root_beats_to_frames(timing.root_offset, timing.root_beats_per_minute)?,
+                beat_frames: self.root_beats_to_frames(
+                    timing.root_beats_per_local_beat,
+                    timing.root_beats_per_minute,
+                )?,
+                beats_per_cycle: timing.meter.beats_per_bar(),
+            });
+        }
+        Ok(grids)
     }
 
     fn timing(&self, clock: &ClockId) -> Result<ClockTiming, ScheduleError> {

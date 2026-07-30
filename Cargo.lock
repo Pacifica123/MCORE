@@ -82,6 +82,7 @@ dependencies = [
  "mcore-domain",
  "mcore-engine",
  "mcore-scheduler",
+ "rtrb",
 ]
 
 [[package]]
@@ -91,6 +92,7 @@ dependencies = [
  "mcore-audio",
  "mcore-domain",
  "mcore-engine",
+ "mcore-live",
  "mcore-project",
  "mcore-scheduler",
 ]
@@ -115,6 +117,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mcore-live"
+version = "0.1.0"
+dependencies = [
+ "mcore-audio",
+ "mcore-domain",
+ "mcore-engine",
+ "mcore-project",
+ "mcore-scheduler",
+]
+
+[[package]]
 name = "mcore-project"
 version = "0.1.0"
 dependencies = [
@@ -134,6 +147,12 @@ name = "pkg-config"
 version = "0.3.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19f132c84eca552bf34cab8ec81f1c1dcc229b811638f9d283dceabe58c5569e"
+
+[[package]]
+name = "rtrb"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ade083ccbb4bf536df69d1f6432cc23deb7acccff86b183f3923a6fd56a1153"
 
 [[package]]
 name = "winapi"

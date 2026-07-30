@@ -14,10 +14,9 @@ jack-backend = ["dep:jack"]
 [dependencies]
 jack = { version = "0.13.5", default-features = false, features = ["dynamic_loading"], optional = true }
 mcore-engine = { path = "../mcore-engine" }
-
-[dev-dependencies]
 mcore-domain = { path = "../mcore-domain" }
 mcore-scheduler = { path = "../mcore-scheduler" }
+rtrb = "=0.3.4"
 
 [lints]
 workspace = true

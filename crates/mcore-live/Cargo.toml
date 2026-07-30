@@ -1,0 +1,20 @@
+[package]
+name = "mcore-live"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Background project compilation and realtime-safe snapshot handoff for MCORE"
+publish = false
+
+[dependencies]
+mcore-audio = { path = "../mcore-audio" }
+mcore-domain = { path = "../mcore-domain" }
+mcore-project = { path = "../mcore-project" }
+mcore-scheduler = { path = "../mcore-scheduler" }
+
+[dev-dependencies]
+mcore-engine = { path = "../mcore-engine" }
+
+[lints]
+workspace = true

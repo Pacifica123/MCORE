@@ -77,6 +77,24 @@ impl SineEngine {
         self.stolen_voices
     }
 
+    pub fn replace_snapshot(
+        &mut self,
+        snapshot: Arc<ExecutionSnapshot>,
+    ) -> Result<Arc<ExecutionSnapshot>, SnapshotSwapError> {
+        if snapshot.sample_rate() != self.snapshot.sample_rate() {
+            return Err(SnapshotSwapError::SampleRateMismatch {
+                current: self.snapshot.sample_rate().get(),
+                replacement: snapshot.sample_rate().get(),
+            });
+        }
+
+        let previous = std::mem::replace(&mut self.snapshot, snapshot);
+        self.voices.fill(Voice::default());
+        self.next_note = 0;
+        self.prepare_current_frame();
+        Ok(previous)
+    }
+
     pub fn process_block(
         &mut self,
         left: &mut [f32],
@@ -133,17 +151,21 @@ impl SineEngine {
         self.next_note = 0;
         self.frame = 0;
         self.stolen_voices = 0;
-        self.prepare_transport_epoch();
+        self.prepare_current_frame();
     }
 
     fn prepare_transport_epoch(&mut self) {
+        self.prepare_current_frame();
+    }
+
+    fn prepare_current_frame(&mut self) {
         while self.next_note < self.snapshot.notes().len()
-            && self.snapshot.notes()[self.next_note].start_frame() < 0
+            && self.snapshot.notes()[self.next_note].start_frame() < self.frame
         {
             let note_index = self.next_note;
             let note = &self.snapshot.notes()[note_index];
-            if note.end_frame() > 0 {
-                self.activate(note_index, 0);
+            if note.end_frame() > self.frame {
+                self.activate(note_index, self.frame);
             }
             self.next_note += 1;
         }
@@ -226,10 +248,32 @@ impl fmt::Display for EngineConfigError {
 impl Error for EngineConfigError {}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnapshotSwapError {
+    SampleRateMismatch { current: u32, replacement: u32 },
+}
+
+impl fmt::Display for SnapshotSwapError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SampleRateMismatch {
+                current,
+                replacement,
+            } => write!(
+                formatter,
+                "cannot replace a {current} Hz snapshot with a {replacement} Hz snapshot"
+            ),
+        }
+    }
+}
+
+impl Error for SnapshotSwapError {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProcessError {
     ChannelLengthMismatch { left: usize, right: usize },
     BlockLengthOutsideI64,
     TimelineOverflow,
+    SnapshotSampleRateMismatch { current: u32, replacement: u32 },
 }
 
 impl fmt::Display for ProcessError {
@@ -245,11 +289,32 @@ impl fmt::Display for ProcessError {
                 write!(formatter, "audio block length exceeds the i64 timeline")
             }
             Self::TimelineOverflow => write!(formatter, "audio transport timeline overflow"),
+            Self::SnapshotSampleRateMismatch {
+                current,
+                replacement,
+            } => write!(
+                formatter,
+                "realtime snapshot rate mismatch: current={current} Hz, replacement={replacement} Hz"
+            ),
         }
     }
 }
 
 impl Error for ProcessError {}
+
+impl From<SnapshotSwapError> for ProcessError {
+    fn from(error: SnapshotSwapError) -> Self {
+        match error {
+            SnapshotSwapError::SampleRateMismatch {
+                current,
+                replacement,
+            } => Self::SnapshotSampleRateMismatch {
+                current,
+                replacement,
+            },
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ProcessReport {
@@ -372,5 +437,31 @@ mod tests {
         assert_eq!(report.stolen_voices, 2);
         assert_eq!(engine.active_voices(), 1);
         assert!(left.iter().any(|sample| *sample != 0.0));
+    }
+
+    #[test]
+    fn replacing_a_snapshot_preserves_transport_and_rebuilds_active_voices() {
+        let mut engine = engine(4);
+        let mut left = [0.0; 128];
+        let mut right = [0.0; 128];
+        engine
+            .process_block(&mut left, &mut right)
+            .expect("initial block renders");
+        let replacement = Arc::new(
+            prepare_snapshot(
+                &overlapping_document(),
+                SampleRate::new(48_000).expect("valid sample rate"),
+            )
+            .expect("valid schedule"),
+        );
+
+        let previous = engine
+            .replace_snapshot(Arc::clone(&replacement))
+            .expect("matching sample rate");
+
+        assert_eq!(engine.frame(), 128);
+        assert_eq!(engine.active_voices(), 3);
+        assert_eq!(engine.snapshot(), replacement.as_ref());
+        assert_eq!(previous.sample_rate(), replacement.sample_rate());
     }
 }

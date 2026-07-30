@@ -18,6 +18,7 @@
 cargo run -p mcore-cli -- check examples/first-pulse
 cargo run -p mcore-cli -- probe examples/first-pulse
 cargo run -p mcore-cli -- play examples/first-pulse
+cargo run -p mcore-cli -- live examples/first-pulse
 ```
 
 Парсер строит 19-EDO, две связанные системы часов, sine-инструмент и дорожку с
@@ -37,5 +38,19 @@ cargo run -p mcore-cli -- play examples/first-pulse --loop
 ```
 
 Каждый цикл снова начинает тот же заранее подготовленный snapshot с frame `0`.
-Watcher и повторная компиляция во время звука подключаются только на этапе
-`hot-reload`.
+
+Для изменения файла во время звучания:
+
+```bash
+cargo run -p mcore-cli -- live examples/first-pulse --apply bar
+```
+
+Измени `score/main.mcore` во внешнем редакторе. Исправная версия будет
+подготовлена в фоне и применена на следующем такте `clock:main`; ошибка
+останется только в диагностике, а предыдущий snapshot продолжит играть.
+
+Для полиритмической границы дочерних часов:
+
+```bash
+cargo run -p mcore-cli -- live examples/first-pulse --apply cycle:five
+```

@@ -13,6 +13,7 @@ REQUIRED_FILES = (
     "Cargo.lock",
     "README.md",
     "docs/architecture.md",
+    "docs/hot-reload.md",
     "docs/language-v0.md",
     "docs/product-contract.md",
     "docs/project-format-v0.md",
@@ -73,6 +74,7 @@ def check_workspace_members() -> None:
         "crates/mcore-domain",
         "crates/mcore-engine",
         "crates/mcore-language",
+        "crates/mcore-live",
         "crates/mcore-project",
         "crates/mcore-scheduler",
         "crates/mcore-cli",
@@ -100,6 +102,36 @@ def check_realtime_output_contract() -> None:
         fail("JACK must remain an explicit optional feature")
 
 
+def check_hot_reload_contract() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    required_fragments = (
+        "mcore live",
+        "--apply block",
+        "--apply cycle:five",
+        "`mixer-automation`",
+    )
+    missing = [fragment for fragment in required_fragments if fragment not in readme]
+    if missing:
+        fail("README lacks hot-reload contract: " + ", ".join(missing))
+
+    audio_manifest = (ROOT / "crates/mcore-audio/Cargo.toml").read_text(
+        encoding="utf-8"
+    )
+    if 'rtrb = "=0.3.4"' not in audio_manifest:
+        fail("realtime snapshot exchange must use the fixed rtrb dependency")
+
+    hot_reload = (ROOT / "docs/hot-reload.md").read_text(encoding="utf-8")
+    required_fragments = (
+        "SPSC",
+        "retired",
+        "Last-good",
+        "boundary_fallbacks",
+    )
+    missing = [fragment for fragment in required_fragments if fragment not in hot_reload]
+    if missing:
+        fail("hot-reload document lacks: " + ", ".join(missing))
+
+
 def check_executable_language_example() -> None:
     score = (ROOT / "examples/first-pulse/score/main.mcore").read_text(
         encoding="utf-8"
@@ -122,6 +154,7 @@ def main() -> None:
     check_workspace_members()
     check_executable_language_example()
     check_realtime_output_contract()
+    check_hot_reload_contract()
     print("[contract-check] OK")
 
 
