@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Cheap repository checks that do not duplicate the Rust compiler."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parent.parent
+
+REQUIRED_FILES = (
+    "Cargo.toml",
+    "Cargo.lock",
+    "README.md",
+    "docs/architecture.md",
+    "docs/product-contract.md",
+    "docs/project-format-v0.md",
+    "docs/realtime-safety.md",
+    "docs/roadmap.md",
+    "examples/first-pulse/mcore.toml",
+    "examples/first-pulse/score/main.mcore",
+)
+
+
+def fail(message: str) -> None:
+    raise SystemExit(f"[contract-check] {message}")
+
+
+def check_required_files() -> None:
+    missing = [relative for relative in REQUIRED_FILES if not (ROOT / relative).is_file()]
+    if missing:
+        fail("missing required files: " + ", ".join(missing))
+
+
+def check_text_files() -> None:
+    for path in sorted(ROOT.rglob("*")):
+        if not path.is_file() or "target" in path.parts:
+            continue
+        if path.suffix not in {".md", ".mcore", ".py", ".rs", ".toml", ".yml"}:
+            continue
+        raw = path.read_bytes()
+        if b"\r\n" in raw:
+            fail(f"{path.relative_to(ROOT)} uses CRLF instead of LF")
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as error:
+            fail(f"{path.relative_to(ROOT)} is not UTF-8: {error}")
+        for line_number, line in enumerate(text.splitlines(), start=1):
+            if line.rstrip() != line:
+                fail(f"{path.relative_to(ROOT)}:{line_number} has trailing whitespace")
+
+
+def check_example_manifest() -> None:
+    manifest = (ROOT / "examples/first-pulse/mcore.toml").read_text(encoding="utf-8")
+    required_fragments = (
+        'format = "mcore-project"',
+        "format_version = 0",
+        'entry = "score/main.mcore"',
+        "deterministic_seed =",
+    )
+    missing = [fragment for fragment in required_fragments if fragment not in manifest]
+    if missing:
+        fail("example manifest lacks: " + ", ".join(missing))
+
+
+def check_workspace_members() -> None:
+    workspace = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+    for member in ("crates/mcore-domain", "crates/mcore-cli"):
+        if f'"{member}"' not in workspace:
+            fail(f"workspace does not include {member}")
+
+
+def main() -> None:
+    check_required_files()
+    check_text_files()
+    check_example_manifest()
+    check_workspace_members()
+    print("[contract-check] OK")
+
+
+if __name__ == "__main__":
+    main()
+

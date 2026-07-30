@@ -1,0 +1,7 @@
+format = "mcore-project"
+format_version = 0
+project_id = "project:first-pulse"
+title = "First Pulse"
+entry = "score/main.mcore"
+deterministic_seed = 7302026
+

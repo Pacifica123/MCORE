@@ -1,0 +1,19 @@
+[package]
+name = "mcore-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Command-line entry point for MCORE"
+publish = false
+
+[[bin]]
+name = "mcore"
+path = "src/main.rs"
+
+[dependencies]
+mcore-domain = { path = "../mcore-domain" }
+
+[lints]
+workspace = true
+
