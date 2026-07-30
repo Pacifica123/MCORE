@@ -35,3 +35,5 @@ jobs:
         run: cargo run --quiet -p mcore-cli -- check examples/first-pulse
       - name: Probe scheduler and synth
         run: cargo run --quiet -p mcore-cli -- probe examples/first-pulse --sample-rate 48000 --block-size 256 --voices 64
+      - name: Render normative WAV
+        run: python3 tools/check_offline_render.py

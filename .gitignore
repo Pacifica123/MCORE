@@ -6,3 +6,5 @@
 .vscode/
 .DS_Store
 
+# Output of the documented default render command for the normative example.
+/examples/first-pulse/render.wav

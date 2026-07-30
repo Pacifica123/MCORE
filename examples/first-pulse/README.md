@@ -22,6 +22,8 @@ cargo run -p mcore-cli -- check examples/first-pulse
 cargo run -p mcore-cli -- probe examples/first-pulse
 cargo run -p mcore-cli -- play examples/first-pulse
 cargo run -p mcore-cli -- live examples/first-pulse
+cargo run -p mcore-cli -- render examples/first-pulse \
+  --output /tmp/first-pulse.wav
 ```
 
 Парсер строит 19-EDO, две связанные системы часов, sine-инструмент, четыре
@@ -38,6 +40,23 @@ cargo run -p mcore-cli -- live examples/first-pulse
 frames задержки. `probe` также показывает восемь стабильных числовых
 gain/pan-адресов. `breathe` и `flicker` складываются в адрес `music.gain`,
 после чего итоговое значение ограничивается допустимым диапазоном.
+
+Офлайн-рендер при той же геометрии создаёт ровно `302000` stereo frames, без
+нулевого дополнения до следующего блока. `float32`-файл занимает `2416056`
+байт и имеет checksum audio data `9e32b2345d6b981a` для текущего встроенного
+DSP:
+
+```bash
+cargo run -p mcore-cli -- render examples/first-pulse \
+  --output /tmp/first-pulse.wav \
+  --format float32 \
+  --sample-rate 48000 \
+  --block-size 256 \
+  --voices 64
+```
+
+Checksum фиксирует этот конкретный нормативный пример и должен обновляться
+осознанно при изменении DSP.
 
 Для непрерывного прослушивания:
 

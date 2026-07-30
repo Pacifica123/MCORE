@@ -10,7 +10,9 @@ flowchart TD
     B --> C["Единый музыкальный документ"]
     C --> D["Планировщик"]
     D --> E["Неизменяемый снимок исполнения"]
-    E --> F["DSP и PipeWire / JACK"]
+    E --> F["Общий synth и mixer DSP"]
+    F --> G["PipeWire / JACK"]
+    F --> H["Offline WAV"]
 ```
 
 Всё до снимка исполнения работает в обычных потоках и может выделять память,
@@ -172,7 +174,18 @@ PipeWire или Rust FFI.
 Оба backend возвращают одну форму числового отчёта. Строки ошибок и печать
 формируются после callback.
 
-### 7. UI
+### 7. Offline render
+
+`mcore-render` является обычным клиентом готового `ExecutionSnapshot` и
+`SineEngine`. Он выполняет DSP в вызывающем потоке, interleave stereo и
+потоково пишет WAV. Поэтому файловые операции экспорта не попадают в JACK
+callback и не требуют отдельной музыкальной модели.
+
+Рендер сначала пишет временный файл в каталоге результата. Итоговое имя
+появляется только после успешной записи и `sync_all`. Размер classic RIFF/WAV
+проверяется до синтеза, а весь звук никогда не накапливается в одном `Vec`.
+
+### 8. UI
 
 CLI, будущий Wayland GUI и headless render являются клиентами ядра. Ни один UI
 не становится владельцем композиции.
@@ -184,6 +197,7 @@ mcore-cli -> project/language -> domain
 mcore-cli -> headless-backend -> engine -> mixer/scheduler -> domain
 mcore-cli -> audio -> engine -> mixer/scheduler -> domain
 mcore-cli -> live -> project/audio/scheduler -> domain
+mcore-cli -> render -> engine/scheduler -> domain
 future-gui -> application-api -> domain
 ```
 
@@ -214,5 +228,7 @@ future-gui -> application-api -> domain
 - `mcore-audio` — transport, общий output trait, PipeWire/JACK и атомарные
   realtime-счётчики, а также SPSC-обмен снимками;
 - `mcore-live` — worker компиляции, политика границы и last-good поведение;
-- `mcore-cli` — команды `contracts`, `check`, `live`, `play`, `probe` и
-  `watch`.
+- `mcore-render` — потоковый атомарный WAV `float32`/`pcm16` и числовой
+  render-report;
+- `mcore-cli` — команды `contracts`, `check`, `live`, `play`, `probe`,
+  `render` и `watch`.

@@ -94,6 +94,7 @@ dependencies = [
  "mcore-engine",
  "mcore-live",
  "mcore-project",
+ "mcore-render",
  "mcore-scheduler",
 ]
 
@@ -142,6 +143,15 @@ version = "0.1.0"
 dependencies = [
  "mcore-domain",
  "mcore-language",
+]
+
+[[package]]
+name = "mcore-render"
+version = "0.1.0"
+dependencies = [
+ "mcore-domain",
+ "mcore-engine",
+ "mcore-scheduler",
 ]
 
 [[package]]

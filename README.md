@@ -12,11 +12,11 @@ MCORE не строится как копия FL Studio. Основа проек
 ## Текущее состояние
 
 Репозиторий завершил первый выбранный вертикальный срез U этапом
-`mixer-automation`.
+`mixer-automation`, а затем закрыл U02 этапом `offline-wav-render`.
 
 Уже есть:
 
-- Cargo workspace из девяти изолированных слоёв;
+- Cargo workspace из десяти изолированных слоёв;
 - точные сокращённые дроби для времени, темпа и интервалов;
 - независимые музыкальные часы и связи между ними;
 - высота как ступень строя, отношение/центы или частота, а не MIDI `0..127`;
@@ -62,10 +62,17 @@ MCORE не строится как копия FL Studio. Основа проек
   планировщиком;
 - предвыделенный mixer runtime без строкового поиска, блокировок и выделений в
   callback;
-- счётчик защитного ограничения feedback.
+- счётчик защитного ограничения feedback;
+- отдельный `mcore-render`, использующий тот же synth/mixer DSP;
+- команда `mcore render` без аудиоустройства;
+- потоковый stereo WAV `float32` и `pcm16`;
+- точная длина timeline и управляемый хвост feedback;
+- peak/RMS, overload/clipping и checksum рендера;
+- безопасная временная запись и атомарная публикация готового файла.
 
-Первый выбранный рабочий срез U завершён. Следующий пользовательский слой —
-офлайн-рендер WAV, после него минимальный графический редактор одного типа.
+Первый выбранный рабочий срез U завершён, U02 также закрыт. Следующий этап —
+общий application API и минимальный графический редактор одного типа. Полная
+очередь U02, U08 и U10–U16 теперь явно зафиксирована в roadmap.
 
 ## Быстрая проверка
 
@@ -79,7 +86,39 @@ python3 tools/check_contracts.py
 cargo run -p mcore-cli -- contracts
 cargo run -p mcore-cli -- check examples/first-pulse
 cargo run -p mcore-cli -- probe examples/first-pulse
+cargo run -p mcore-cli -- render examples/first-pulse \
+  --output /tmp/mcore-first-pulse.wav
 ```
+
+## Офлайн-рендер
+
+По умолчанию команда создаёт `examples/first-pulse/render.wav` как stereo
+IEEE float32:
+
+```bash
+cargo run -p mcore-cli -- render examples/first-pulse
+```
+
+Явный PCM16-файл с секундой хвоста при `48000 Hz`:
+
+```bash
+cargo run -p mcore-cli -- render examples/first-pulse \
+  --output /tmp/first-pulse.wav \
+  --format pcm16 \
+  --sample-rate 48000 \
+  --block-size 256 \
+  --voices 64 \
+  --tail-frames 48000
+```
+
+Рендер использует те же scheduler, sine engine, mixer, automation и feedback,
+что realtime-путь. Последний неполный аппаратный блок не дополняется нулями:
+для нормативного проекта записывается ровно `302000` frames. Существующий файл
+сохраняется, пока пользователь явно не передал `--force`.
+
+`float32` не обрезает samples выше `1`; `pcm16` ограничивает их и сообщает
+число clipping. Оба режима показывают peak, RMS и checksum. Хвост по умолчанию
+нулевой и задаётся точно через `--tail-frames`.
 
 ## Настоящее воспроизведение
 
@@ -177,6 +216,7 @@ crates/
   mcore-live/      фоновая компиляция и безопасный обмен снимками
   mcore-mixer/     предвыделенный DSP-граф шин и automation
   mcore-project/   manifest, безопасная загрузка папки и watcher
+  mcore-render/    потоковый атомарный WAV через общий DSP-путь
   mcore-scheduler/ точное sample-расписание и execution snapshot
   mcore-cli/       консольная точка входа
 docs/
@@ -185,6 +225,7 @@ docs/
   language-v0.md
   language-direction.md
   mixer-automation.md
+  offline-wav-render.md
   product-contract.md
   project-format-v0.md
   realtime-audio-output.md

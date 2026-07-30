@@ -8,6 +8,7 @@ members = [
     "crates/mcore-live",
     "crates/mcore-mixer",
     "crates/mcore-project",
+    "crates/mcore-render",
     "crates/mcore-scheduler",
 ]
 resolver = "2"

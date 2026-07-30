@@ -5,6 +5,7 @@ use mcore_domain::{EXPERIMENTAL_FORMAT_VERSION, ParameterKind, ProjectDocument, 
 use mcore_engine::{HeadlessBackend, SineEngine};
 use mcore_live::{LiveEvent, LiveSession, LiveStartError, ReloadPolicy};
 use mcore_project::{Diagnostic, ProjectWatchEvent, ProjectWatcher, load_project};
+use mcore_render::{WavEncoding, WavRenderOptions, render_snapshot_to_wav};
 use mcore_scheduler::{ExecutionSnapshot, SampleRate, prepare_snapshot_with_block};
 use std::env;
 use std::io;
@@ -27,6 +28,7 @@ Usage:
   mcore live [PROJECT] [OPTIONS]        Play and apply external-editor changes
   mcore play [PROJECT] [OPTIONS]        Play through PipeWire or JACK
   mcore probe [PROJECT] [OPTIONS]       Schedule and run the headless synth
+  mcore render [PROJECT] [OPTIONS]      Render the project to a stereo WAV file
   mcore watch [PROJECT] [--poll-ms N]   Watch external-editor changes
   mcore contracts                       Show fixed product contracts
   mcore --version                       Show the program version
@@ -36,6 +38,15 @@ Probe options:
   --sample-rate N    Frames per second (default: 48000)
   --block-size N     Headless processing block (default: 256)
   --voices N         Preallocated sine voices (default: 64)
+
+Render options:
+  --output PATH      Output file (default: PROJECT/render.wav)
+  --format NAME      float32 or pcm16 (default: float32)
+  --sample-rate N    Frames per second (default: 48000)
+  --block-size N     DSP and feedback block size (default: 256)
+  --voices N         Preallocated sine voices (default: 64)
+  --tail-frames N    Extra mixer-tail frames after the timeline (default: 0)
+  --force            Atomically replace an existing WAV
 
 Play options:
   --backend NAME     auto, pipewire, or jack (default: auto)
@@ -54,7 +65,8 @@ Live options:
                      (default: bar of the first root clock)
 
 PROJECT defaults to the current directory. JACK owns its server geometry, so
-explicit rate/block requests must match it. Probe never opens an audio device.
+explicit rate/block requests must match it. Probe and render never open an
+audio device.
 ";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -85,6 +97,16 @@ enum Command {
         block_frames: usize,
         maximum_voices: usize,
     },
+    Render {
+        project: PathBuf,
+        output: Option<PathBuf>,
+        encoding: WavEncoding,
+        sample_rate: u32,
+        block_frames: usize,
+        maximum_voices: usize,
+        tail_frames: u64,
+        overwrite: bool,
+    },
     Version,
     Watch {
         project: PathBuf,
@@ -108,6 +130,7 @@ fn parse_command(arguments: &[String]) -> Result<Command, String> {
         "live" => parse_live(&arguments[1..]),
         "play" => parse_play(&arguments[1..]),
         "probe" => parse_probe(&arguments[1..]),
+        "render" => parse_render(&arguments[1..]),
         "watch" => parse_watch(&arguments[1..]),
         other => Err(format!("unknown command {other:?}")),
     }
@@ -287,6 +310,88 @@ fn parse_probe(arguments: &[String]) -> Result<Command, String> {
     })
 }
 
+fn parse_render(arguments: &[String]) -> Result<Command, String> {
+    let mut project = None;
+    let mut output = None;
+    let mut encoding = WavEncoding::Float32;
+    let mut sample_rate = DEFAULT_SAMPLE_RATE;
+    let mut block_frames = DEFAULT_BLOCK_FRAMES;
+    let mut maximum_voices = DEFAULT_MAXIMUM_VOICES;
+    let mut tail_frames = 0u64;
+    let mut overwrite = false;
+    let mut index = 0;
+
+    while index < arguments.len() {
+        match arguments[index].as_str() {
+            "--output" => {
+                let raw = arguments
+                    .get(index + 1)
+                    .ok_or_else(|| "--output requires a WAV path".to_owned())?;
+                output = Some(PathBuf::from(raw));
+                index += 2;
+            }
+            "--format" => {
+                let raw = arguments
+                    .get(index + 1)
+                    .ok_or_else(|| "--format requires float32 or pcm16".to_owned())?;
+                encoding = raw.parse()?;
+                index += 2;
+            }
+            "--sample-rate" => {
+                sample_rate = parse_positive_option(arguments, index, "--sample-rate")?;
+                index += 2;
+            }
+            "--block-size" => {
+                block_frames = parse_positive_option(arguments, index, "--block-size")?;
+                index += 2;
+            }
+            "--voices" => {
+                maximum_voices = parse_positive_option(arguments, index, "--voices")?;
+                index += 2;
+            }
+            "--tail-frames" => {
+                let raw = arguments
+                    .get(index + 1)
+                    .ok_or_else(|| "--tail-frames requires a non-negative integer".to_owned())?;
+                tail_frames = raw
+                    .parse()
+                    .map_err(|_| format!("invalid --tail-frames value {raw:?}"))?;
+                index += 2;
+            }
+            "--force" => {
+                if overwrite {
+                    return Err("--force may only be specified once".to_owned());
+                }
+                overwrite = true;
+                index += 1;
+            }
+            option if option.starts_with('-') => {
+                return Err(format!("unknown render option {option:?}"));
+            }
+            value if project.is_some() => {
+                return Err(format!(
+                    "render accepts at most one PROJECT argument; unexpected {value:?}"
+                ));
+            }
+            value => {
+                project = Some(PathBuf::from(value));
+                index += 1;
+            }
+        }
+    }
+
+    Ok(Command::Render {
+        project: project.unwrap_or_else(|| PathBuf::from(".")),
+        output,
+        encoding,
+        sample_rate,
+        block_frames,
+        maximum_voices,
+        tail_frames,
+        overwrite,
+    })
+}
+
 fn parse_positive_option<T>(arguments: &[String], index: usize, option: &str) -> Result<T, String>
 where
     T: std::str::FromStr + PartialEq + Default,
@@ -393,6 +498,27 @@ fn main() -> ExitCode {
             maximum_voices,
         } => {
             return probe_project(project, sample_rate, block_frames, maximum_voices);
+        }
+        Command::Render {
+            project,
+            output,
+            encoding,
+            sample_rate,
+            block_frames,
+            maximum_voices,
+            tail_frames,
+            overwrite,
+        } => {
+            return render_project(
+                project,
+                output,
+                encoding,
+                sample_rate,
+                block_frames,
+                maximum_voices,
+                tail_frames,
+                overwrite,
+            );
         }
         Command::Watch { project, poll_ms } => return watch_project(project, poll_ms),
     }
@@ -752,6 +878,82 @@ fn probe_project(
     ExitCode::SUCCESS
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_project(
+    project_root: PathBuf,
+    output: Option<PathBuf>,
+    encoding: WavEncoding,
+    sample_rate: u32,
+    block_frames: usize,
+    maximum_voices: usize,
+    tail_frames: u64,
+    overwrite: bool,
+) -> ExitCode {
+    let project = match load_project(&project_root) {
+        Ok(project) => project,
+        Err(diagnostics) => {
+            print_diagnostics(&diagnostics);
+            return ExitCode::FAILURE;
+        }
+    };
+    let sample_rate = match SampleRate::new(sample_rate) {
+        Ok(sample_rate) => sample_rate,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let snapshot = match prepare_snapshot_with_block(project.document(), sample_rate, block_frames)
+    {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            eprintln!("schedule rejected: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    print_schedule_summary(project.document(), &snapshot);
+
+    let output = output.unwrap_or_else(|| project_root.join("render.wav"));
+    let options = match WavRenderOptions::new(encoding, maximum_voices, tail_frames, overwrite) {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("invalid offline render configuration: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "RENDER {} -> {} ({}, {} Hz, {} frame block, {} voices, {} tail frames)",
+        project.document().metadata.title,
+        output.display(),
+        encoding,
+        sample_rate.get(),
+        block_frames,
+        maximum_voices,
+        tail_frames
+    );
+    let report = match render_snapshot_to_wav(Arc::new(snapshot), &output, options) {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("offline WAV render failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "WAV {} frame(s), {} byte(s), peak {:.6}, rms {:.6}, overload {} sample(s), clipped {} sample(s), started {} note(s), stolen {} voice(s), feedback clamp(s) {}, checksum {:016x}",
+        report.output_frames,
+        report.file_bytes,
+        report.peak,
+        report.rms,
+        report.overload_samples,
+        report.clipped_samples,
+        report.started_notes,
+        report.stolen_voices,
+        report.feedback_clamps,
+        report.audio_checksum
+    );
+    ExitCode::SUCCESS
+}
+
 fn print_schedule_summary(document: &ProjectDocument, snapshot: &ExecutionSnapshot) {
     println!(
         "SCHEDULE {} ({}) @ {} — {} note(s), frames {}..{}",
@@ -875,6 +1077,7 @@ fn print_contracts() {
     println!("live reload: background compile with block/beat/bar/cycle handoff");
     println!("mixer: numeric gain/pan parameters, groups, sends, and delayed feedback");
     println!("automation: additive linear lanes prepared in sample time");
+    println!("offline render: atomic stereo WAV export in float32 or pcm16");
     println!("audio input: intentionally outside the product boundary");
     println!("built-in AI: intentionally absent");
 }
@@ -886,6 +1089,7 @@ mod tests {
         DEFAULT_POLL_MILLISECONDS, DEFAULT_SAMPLE_RATE, ReloadPolicy, parse_command,
     };
     use mcore_domain::ClockId;
+    use mcore_render::WavEncoding;
     use std::path::PathBuf;
 
     fn arguments(items: &[&str]) -> Vec<String> {
@@ -1071,6 +1275,65 @@ mod tests {
     }
 
     #[test]
+    fn render_defaults_are_explicit_and_device_free() {
+        assert_eq!(
+            parse_command(&arguments(&["render", "examples/first-pulse"])),
+            Ok(Command::Render {
+                project: PathBuf::from("examples/first-pulse"),
+                output: None,
+                encoding: WavEncoding::Float32,
+                sample_rate: DEFAULT_SAMPLE_RATE,
+                block_frames: DEFAULT_BLOCK_FRAMES,
+                maximum_voices: DEFAULT_MAXIMUM_VOICES,
+                tail_frames: 0,
+                overwrite: false,
+            })
+        );
+    }
+
+    #[test]
+    fn render_accepts_format_geometry_tail_and_force() {
+        assert_eq!(
+            parse_command(&arguments(&[
+                "render",
+                "--output",
+                "mix.wav",
+                "--format",
+                "pcm16",
+                "--sample-rate",
+                "96000",
+                "--block-size",
+                "512",
+                "--voices",
+                "128",
+                "--tail-frames",
+                "96000",
+                "--force",
+                "examples/first-pulse",
+            ])),
+            Ok(Command::Render {
+                project: PathBuf::from("examples/first-pulse"),
+                output: Some(PathBuf::from("mix.wav")),
+                encoding: WavEncoding::Pcm16,
+                sample_rate: 96_000,
+                block_frames: 512,
+                maximum_voices: 128,
+                tail_frames: 96_000,
+                overwrite: true,
+            })
+        );
+    }
+
+    #[test]
+    fn render_rejects_invalid_format_and_geometry() {
+        assert!(parse_command(&arguments(&["render", "--format", "mp3"])).is_err());
+        assert!(parse_command(&arguments(&["render", "--sample-rate", "0"])).is_err());
+        assert!(parse_command(&arguments(&["render", "--block-size", "0"])).is_err());
+        assert!(parse_command(&arguments(&["render", "--voices", "0"])).is_err());
+        assert!(parse_command(&arguments(&["render", "--tail-frames", "-1"])).is_err());
+    }
+
+    #[test]
     fn normative_project_has_the_documented_sample_schedule() {
         let project_root =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/first-pulse");
@@ -1091,6 +1354,6 @@ mod tests {
 
     #[test]
     fn unknown_command_is_not_silently_accepted() {
-        assert!(parse_command(&arguments(&["render"])).is_err());
+        assert!(parse_command(&arguments(&["bounce"])).is_err());
     }
 }

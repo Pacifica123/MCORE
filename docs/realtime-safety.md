@@ -78,6 +78,11 @@ PipeWire callback принадлежит `pw-cat`.
 Headless backend также выделяет свои буферы при создании, до первого
 DSP-блока.
 
+Offline WAV render не является callback. Он запускает тот же `SineEngine` в
+обычном потоке, поэтому может последовательно писать файл. Это не ослабляет
+realtime-контракт: ни `mcore-engine`, ни `mcore-audio` не зависят от
+`mcore-render`; экспорт остаётся внешним клиентом готового DSP API.
+
 ## Применение hot reload
 
 `mcore-live` выполняет чтение, parsing, domain-проверку и scheduling на

@@ -16,6 +16,7 @@ REQUIRED_FILES = (
     "docs/hot-reload.md",
     "docs/language-v0.md",
     "docs/mixer-automation.md",
+    "docs/offline-wav-render.md",
     "docs/product-contract.md",
     "docs/project-format-v0.md",
     "docs/realtime-audio-output.md",
@@ -24,6 +25,7 @@ REQUIRED_FILES = (
     "docs/scheduler-and-synth.md",
     "examples/first-pulse/mcore.toml",
     "examples/first-pulse/score/main.mcore",
+    "tools/check_offline_render.py",
 )
 
 
@@ -78,6 +80,7 @@ def check_workspace_members() -> None:
         "crates/mcore-live",
         "crates/mcore-mixer",
         "crates/mcore-project",
+        "crates/mcore-render",
         "crates/mcore-scheduler",
         "crates/mcore-cli",
     ):
@@ -165,6 +168,49 @@ def check_mixer_automation_contract() -> None:
         fail("engine must execute the dedicated mcore-mixer runtime")
 
 
+def check_offline_render_contract() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    required_fragments = (
+        "mcore render",
+        "--format pcm16",
+        "--tail-frames 48000",
+        "ровно `302000` frames",
+        "`--force`",
+    )
+    missing = [fragment for fragment in required_fragments if fragment not in readme]
+    if missing:
+        fail("README lacks offline render contract: " + ", ".join(missing))
+
+    contract = (ROOT / "docs/offline-wav-render.md").read_text(encoding="utf-8")
+    required_fragments = (
+        "float32",
+        "pcm16",
+        "classic RIFF/WAV",
+        "2416056 bytes",
+        "overload",
+        "clipped",
+        "побайтно совпадают",
+    )
+    missing = [fragment for fragment in required_fragments if fragment not in contract]
+    if missing:
+        fail("offline render document lacks: " + ", ".join(missing))
+
+    render_manifest = (ROOT / "crates/mcore-render/Cargo.toml").read_text(
+        encoding="utf-8"
+    )
+    if "mcore-engine" not in render_manifest or "mcore-scheduler" not in render_manifest:
+        fail("offline render must reuse the engine and scheduler")
+
+    roadmap = (ROOT / "docs/roadmap.md").read_text(encoding="utf-8")
+    missing_u = [
+        item
+        for item in ("U02", "U08", "U10", "U11", "U12", "U13", "U14", "U15", "U16")
+        if item not in roadmap
+    ]
+    if missing_u:
+        fail("roadmap omits remaining U items: " + ", ".join(missing_u))
+
+
 def check_executable_language_example() -> None:
     score = (ROOT / "examples/first-pulse/score/main.mcore").read_text(
         encoding="utf-8"
@@ -194,6 +240,7 @@ def main() -> None:
     check_realtime_output_contract()
     check_hot_reload_contract()
     check_mixer_automation_contract()
+    check_offline_render_contract()
     print("[contract-check] OK")
 
 
