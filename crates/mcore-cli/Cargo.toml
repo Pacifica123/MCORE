@@ -11,7 +11,12 @@ publish = false
 name = "mcore"
 path = "src/main.rs"
 
+[features]
+default = []
+jack-backend = ["mcore-audio/jack-backend"]
+
 [dependencies]
+mcore-audio = { path = "../mcore-audio" }
 mcore-domain = { path = "../mcore-domain" }
 mcore-engine = { path = "../mcore-engine" }
 mcore-project = { path = "../mcore-project" }

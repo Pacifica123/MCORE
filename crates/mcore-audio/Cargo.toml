@@ -1,0 +1,23 @@
+[package]
+name = "mcore-audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Realtime Linux audio-output adapters and transport for MCORE"
+publish = false
+
+[features]
+default = []
+jack-backend = ["dep:jack"]
+
+[dependencies]
+jack = { version = "0.13.5", default-features = false, features = ["dynamic_loading"], optional = true }
+mcore-engine = { path = "../mcore-engine" }
+
+[dev-dependencies]
+mcore-domain = { path = "../mcore-domain" }
+mcore-scheduler = { path = "../mcore-scheduler" }
+
+[lints]
+workspace = true

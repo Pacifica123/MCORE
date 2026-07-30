@@ -23,6 +23,12 @@ jobs:
         run: cargo check --workspace --all-targets
       - name: Tests
         run: cargo test --workspace --all-targets
+      - name: Install JACK build metadata
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libjack-jackd2-dev
+      - name: Compile optional JACK backend
+        run: cargo check -p mcore-cli --features jack-backend --all-targets
+      - name: Test optional JACK boundary
+        run: cargo test -p mcore-audio --features jack-backend --lib
       - name: Repository contracts
         run: python3 tools/check_contracts.py
       - name: Parse normative project

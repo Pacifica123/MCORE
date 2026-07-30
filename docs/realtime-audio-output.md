@@ -1,0 +1,158 @@
+# Realtime audio output
+
+Этап `realtime-audio-output` впервые делает MCORE слышимым через Linux
+аудиосистему. Он не добавляет запись, сэмплер, плагины, hot reload или микшер.
+
+## Поток данных
+
+```mermaid
+flowchart LR
+    A["ProjectDocument"] --> B["ExecutionSnapshot"]
+    B --> C["SineEngine"]
+    C --> D["RealtimeRenderer"]
+    D --> E["PipeWire pw-cat"]
+    D --> F["JACK callback"]
+```
+
+Проект, parser и scheduler завершают работу до открытия звукового потока.
+Backend получает готовый `RealtimeRenderer`, а не путь к файлу и не исходный
+код.
+
+## Общий контракт backend
+
+`OutputBackend` сообщает фактические:
+
+- тип и реализацию backend;
+- sample rate;
+- число frames в блоке.
+
+После этого CLI строит `ExecutionSnapshot` именно для фактического sample rate.
+Метод `play` принимает готовый renderer и атомарный Stop token. Поэтому
+PipeWire/JACK не зависят от project/language слоя.
+
+| Backend | Реализация | Геометрия | Underrun |
+| --- | --- | --- | --- |
+| PipeWire | raw stereo `f32` через официальный `pw-cat` | MCORE задаёт rate и block size | блок готовился/передавался дольше своей длительности |
+| JACK | прямой process callback через feature `jack-backend` | задаётся сервером; явный запрос только проверяется | настоящий JACK xrun callback |
+
+`auto` сначала выбирает PipeWire, если в `PATH` найден `pw-cat` или `pw-play`.
+Если их нет, он пробует JACK только в сборке с feature `jack-backend`.
+
+## Запуск
+
+Один проход через основной backend:
+
+```bash
+cargo run -p mcore-cli -- play examples/first-pulse
+```
+
+Явные параметры:
+
+```bash
+cargo run -p mcore-cli -- play examples/first-pulse \
+  --backend pipewire \
+  --sample-rate 48000 \
+  --block-size 256 \
+  --voices 64
+```
+
+Непрерывный цикл до Enter:
+
+```bash
+cargo run -p mcore-cli -- play examples/first-pulse --loop
+```
+
+JACK:
+
+```bash
+cargo run -p mcore-cli --features jack-backend -- \
+  play examples/first-pulse --backend jack
+```
+
+Для сборки JACK feature нужны `pkg-config`/`pkgconf` и JACK metadata. На
+Manjaro/Arch их обычно дают `pkgconf` и один из несовместимых друг с другом
+поставщиков API: `pipewire-jack` либо `jack2`.
+
+## Transport
+
+`PlaybackMode::Once`:
+
+1. начинает с transport frame `0`;
+2. обрабатывает snapshot до его максимального `end_frame`;
+3. дополняет неиспользованный хвост последнего backend-блока нулями;
+4. завершает backend.
+
+`PlaybackMode::Loop`:
+
+1. доходит до точного `end_frame`;
+2. сбрасывает заранее созданный `SineEngine`;
+3. продолжает заполнять тот же backend-блок с frame `0`;
+4. прекращает работу после атомарного Stop.
+
+Сброс не перечитывает проект, не вызывает parser/scheduler и не выделяет новый
+пул голосов.
+
+## Счётчики
+
+Callback обновляет только атомарные числа. Человекочитаемая строка строится
+после остановки.
+
+| Поле | Значение |
+| --- | --- |
+| `blocks` | число отданных backend-блоков |
+| `output_frames` | полные frames backend, включая нулевой хвост |
+| `engine_frames` | frames, реально обработанные DSP |
+| `underruns` | xrun JACK либо поздний producer-блок PipeWire |
+| `process_errors` | отклонённые DSP-блоки |
+| `started_notes` | запущенные голоса |
+| `stolen_voices` | детерминированные замены голосов |
+| `completed_loops` | завершённые transport-циклы |
+
+Для нормативного `first-pulse` при `48000 Hz`, блоке `256` и одном проходе:
+
+```text
+1180 output blocks
+302080 output frames
+302000 engine frames
+28 note starts
+0 stolen voices
+```
+
+Разница в 80 frames — ожидаемый нулевой хвост последнего блока.
+
+## Real-time граница
+
+JACK callback:
+
+- не открывает и не закрывает файлы;
+- не печатает;
+- не ждёт Mutex/channel;
+- не строит строки;
+- не меняет размер контейнеров;
+- читает только готовый snapshot;
+- пишет в два выданных JACK-буфера;
+- использует атомики для Stop и счётчиков.
+
+PipeWire-вариант текущего этапа не внедряет FFI callback в MCORE: `pw-cat`
+владеет соединением с PipeWire. MCORE выделяет три буфера до цикла, затем
+только считает DSP, interleave и пишет raw frames. Блокирующая pipe-запись не
+попадает в callback MCORE.
+
+## Ошибки
+
+- отсутствие `pw-cat` даёт явную ошибку выбора backend;
+- отсутствие JACK feature сообщает точную команду пересборки;
+- недоступный JACK server не запускается MCORE автоматически;
+- несовпадение явно запрошенной и серверной JACK geometry отвергается;
+- исчезновение JACK callback на две секунды считается остановкой backend;
+- DSP-ошибка заполняет JACK-буфер нулями и сигнализируется обычному потоку;
+- ненулевой код завершения `pw-cat` превращается в ошибку playback.
+
+Никакая из этих ошибок не включает внешний аудиовход и не пытается менять
+системную конфигурацию сервера.
+
+## Граница следующего этапа
+
+`mcore watch` и `mcore play` пока независимы. Изменённый файл не применяется к
+активному transport. Патч `hot-reload` должен добавить фоновую компиляцию,
+передачу неизменяемого snapshot и замену на выбранной музыкальной границе.

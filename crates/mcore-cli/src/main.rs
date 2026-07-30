@@ -1,8 +1,12 @@
+use mcore_audio::{
+    BackendKind, OutputRequest, PlaybackMode, RealtimeRenderer, StopToken, open_output,
+};
 use mcore_domain::{EXPERIMENTAL_FORMAT_VERSION, ProjectDocument, Rational};
 use mcore_engine::{HeadlessBackend, SineEngine};
 use mcore_project::{Diagnostic, ProjectWatchEvent, ProjectWatcher, load_project};
 use mcore_scheduler::{ExecutionSnapshot, SampleRate, prepare_snapshot};
 use std::env;
+use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -19,6 +23,7 @@ MCORE — Music Computational Orchestration and Rhythmic Engine
 
 Usage:
   mcore check [PROJECT]                 Parse and validate a project folder
+  mcore play [PROJECT] [OPTIONS]        Play through PipeWire or JACK
   mcore probe [PROJECT] [OPTIONS]       Schedule and run the headless synth
   mcore watch [PROJECT] [--poll-ms N]   Watch external-editor changes
   mcore contracts                       Show fixed product contracts
@@ -30,8 +35,15 @@ Probe options:
   --block-size N     Headless processing block (default: 256)
   --voices N         Preallocated sine voices (default: 64)
 
-PROJECT defaults to the current directory. Probe runs the real scheduler and
-synthesizer without writing a WAV or opening an audio device.
+Play options:
+  --backend NAME     auto, pipewire, or jack (default: auto)
+  --sample-rate N    Requested rate; PipeWire default is 48000
+  --block-size N     Requested block; PipeWire default is 256
+  --voices N         Preallocated sine voices (default: 64)
+  --loop             Repeat until Enter is pressed
+
+PROJECT defaults to the current directory. JACK owns its server geometry, so
+explicit rate/block requests must match it. Probe never opens an audio device.
 ";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -39,6 +51,14 @@ enum Command {
     Check(PathBuf),
     Contracts,
     Help,
+    Play {
+        project: PathBuf,
+        backend: BackendKind,
+        sample_rate: Option<u32>,
+        block_frames: Option<usize>,
+        maximum_voices: usize,
+        looping: bool,
+    },
     Probe {
         project: PathBuf,
         sample_rate: u32,
@@ -65,10 +85,73 @@ fn parse_command(arguments: &[String]) -> Result<Command, String> {
             Some([project]) => Ok(Command::Check(PathBuf::from(project))),
             _ => Err("check accepts at most one PROJECT argument".to_owned()),
         },
+        "play" => parse_play(&arguments[1..]),
         "probe" => parse_probe(&arguments[1..]),
         "watch" => parse_watch(&arguments[1..]),
         other => Err(format!("unknown command {other:?}")),
     }
+}
+
+fn parse_play(arguments: &[String]) -> Result<Command, String> {
+    let mut project = None;
+    let mut backend = BackendKind::Auto;
+    let mut sample_rate = None;
+    let mut block_frames = None;
+    let mut maximum_voices = DEFAULT_MAXIMUM_VOICES;
+    let mut looping = false;
+    let mut index = 0;
+
+    while index < arguments.len() {
+        match arguments[index].as_str() {
+            "--backend" => {
+                let raw = arguments
+                    .get(index + 1)
+                    .ok_or_else(|| "--backend requires a name".to_owned())?;
+                backend = raw.parse()?;
+                index += 2;
+            }
+            "--sample-rate" => {
+                sample_rate = Some(parse_positive_option(arguments, index, "--sample-rate")?);
+                index += 2;
+            }
+            "--block-size" => {
+                block_frames = Some(parse_positive_option(arguments, index, "--block-size")?);
+                index += 2;
+            }
+            "--voices" => {
+                maximum_voices = parse_positive_option(arguments, index, "--voices")?;
+                index += 2;
+            }
+            "--loop" => {
+                if looping {
+                    return Err("--loop may only be specified once".to_owned());
+                }
+                looping = true;
+                index += 1;
+            }
+            option if option.starts_with('-') => {
+                return Err(format!("unknown play option {option:?}"));
+            }
+            value if project.is_some() => {
+                return Err(format!(
+                    "play accepts at most one PROJECT argument; unexpected {value:?}"
+                ));
+            }
+            value => {
+                project = Some(PathBuf::from(value));
+                index += 1;
+            }
+        }
+    }
+
+    Ok(Command::Play {
+        project: project.unwrap_or_else(|| PathBuf::from(".")),
+        backend,
+        sample_rate,
+        block_frames,
+        maximum_voices,
+        looping,
+    })
 }
 
 fn parse_probe(arguments: &[String]) -> Result<Command, String> {
@@ -178,6 +261,23 @@ fn main() -> ExitCode {
         Command::Version => println!("mcore {}", env!("CARGO_PKG_VERSION")),
         Command::Contracts => print_contracts(),
         Command::Check(project) => return check_project(project),
+        Command::Play {
+            project,
+            backend,
+            sample_rate,
+            block_frames,
+            maximum_voices,
+            looping,
+        } => {
+            return play_project(
+                project,
+                backend,
+                sample_rate,
+                block_frames,
+                maximum_voices,
+                looping,
+            );
+        }
         Command::Probe {
             project,
             sample_rate,
@@ -189,6 +289,113 @@ fn main() -> ExitCode {
         Command::Watch { project, poll_ms } => return watch_project(project, poll_ms),
     }
     ExitCode::SUCCESS
+}
+
+fn play_project(
+    project: PathBuf,
+    backend: BackendKind,
+    requested_sample_rate: Option<u32>,
+    requested_block_frames: Option<usize>,
+    maximum_voices: usize,
+    looping: bool,
+) -> ExitCode {
+    let project = match load_project(&project) {
+        Ok(project) => project,
+        Err(diagnostics) => {
+            print_diagnostics(&diagnostics);
+            return ExitCode::FAILURE;
+        }
+    };
+    let request = match OutputRequest::new(backend, requested_sample_rate, requested_block_frames) {
+        Ok(request) => request,
+        Err(error) => {
+            eprintln!("invalid output configuration: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let output = match open_output(request) {
+        Ok(output) => output,
+        Err(error) => {
+            eprintln!("cannot open audio output: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let descriptor = output.descriptor();
+    let sample_rate = match SampleRate::new(descriptor.sample_rate) {
+        Ok(sample_rate) => sample_rate,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let snapshot = match prepare_snapshot(project.document(), sample_rate) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            eprintln!("schedule rejected: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    print_schedule_summary(project.document(), &snapshot);
+    let engine = match SineEngine::new(Arc::new(snapshot), maximum_voices) {
+        Ok(engine) => engine,
+        Err(error) => {
+            eprintln!("cannot create synth engine: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mode = if looping {
+        PlaybackMode::Loop
+    } else {
+        PlaybackMode::Once
+    };
+    let renderer = match RealtimeRenderer::new(engine, mode) {
+        Ok(renderer) => renderer,
+        Err(error) => {
+            eprintln!("cannot create realtime transport: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let stop = StopToken::new();
+    if looping {
+        println!("looping playback; press Enter to stop");
+        arm_enter_stop(stop.clone());
+    }
+    println!(
+        "PLAY {} via {} ({}) @ {} Hz, {} frame block, {} voices",
+        project.document().metadata.title,
+        descriptor.backend,
+        descriptor.implementation,
+        descriptor.sample_rate,
+        descriptor.block_frames,
+        maximum_voices
+    );
+    let report = match output.play(renderer, stop) {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("realtime playback failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "STOP {} block(s), {} output frame(s), {} engine frame(s), {} note start(s), {} stolen voice(s), {} underrun(s), {} completed loop(s){}",
+        report.counters.blocks,
+        report.counters.output_frames,
+        report.counters.engine_frames,
+        report.counters.started_notes,
+        report.counters.stolen_voices,
+        report.counters.underruns,
+        report.counters.completed_loops,
+        if report.stopped { ", requested" } else { "" }
+    );
+    ExitCode::SUCCESS
+}
+
+fn arm_enter_stop(stop: StopToken) {
+    thread::spawn(move || {
+        let mut line = String::new();
+        let _ = io::stdin().read_line(&mut line);
+        stop.request_stop();
+    });
 }
 
 fn check_project(project: PathBuf) -> ExitCode {
@@ -361,6 +568,8 @@ fn print_contracts() {
     println!("editor: external text editor with last-valid project watching");
     println!("scheduler: exact clock mapping rounded once per sample boundary");
     println!("synth: preallocated polyphonic sine voices with headless probing");
+    println!("output: PipeWire-first stereo playback with JACK fallback");
+    println!("transport: play once or loop with atomic stop request");
     println!("audio input: intentionally outside the product boundary");
     println!("built-in AI: intentionally absent");
 }
@@ -368,8 +577,8 @@ fn print_contracts() {
 #[cfg(test)]
 mod tests {
     use super::{
-        Command, DEFAULT_BLOCK_FRAMES, DEFAULT_MAXIMUM_VOICES, DEFAULT_POLL_MILLISECONDS,
-        DEFAULT_SAMPLE_RATE, parse_command,
+        BackendKind, Command, DEFAULT_BLOCK_FRAMES, DEFAULT_MAXIMUM_VOICES,
+        DEFAULT_POLL_MILLISECONDS, DEFAULT_SAMPLE_RATE, parse_command,
     };
     use std::path::PathBuf;
 
@@ -428,6 +637,54 @@ mod tests {
                 maximum_voices: DEFAULT_MAXIMUM_VOICES,
             })
         );
+    }
+
+    #[test]
+    fn play_defaults_to_backend_owned_geometry() {
+        assert_eq!(
+            parse_command(&arguments(&["play", "examples/first-pulse"])),
+            Ok(Command::Play {
+                project: PathBuf::from("examples/first-pulse"),
+                backend: BackendKind::Auto,
+                sample_rate: None,
+                block_frames: None,
+                maximum_voices: DEFAULT_MAXIMUM_VOICES,
+                looping: false,
+            })
+        );
+    }
+
+    #[test]
+    fn play_accepts_backend_geometry_and_looping() {
+        assert_eq!(
+            parse_command(&arguments(&[
+                "play",
+                "--backend",
+                "jack",
+                "--sample-rate",
+                "48000",
+                "--block-size",
+                "512",
+                "--voices",
+                "31",
+                "--loop"
+            ])),
+            Ok(Command::Play {
+                project: PathBuf::from("."),
+                backend: BackendKind::Jack,
+                sample_rate: Some(48_000),
+                block_frames: Some(512),
+                maximum_voices: 31,
+                looping: true,
+            })
+        );
+    }
+
+    #[test]
+    fn play_rejects_unknown_backend_and_zero_geometry() {
+        assert!(parse_command(&arguments(&["play", "--backend", "alsa"])).is_err());
+        assert!(parse_command(&arguments(&["play", "--sample-rate", "0"])).is_err());
+        assert!(parse_command(&arguments(&["play", "--block-size", "0"])).is_err());
     }
 
     #[test]

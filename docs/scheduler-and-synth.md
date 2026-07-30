@@ -101,7 +101,7 @@ Pan использует equal-power law. Gain вычисляется при п�
 ## Headless backend
 
 `HeadlessBackend` заранее выделяет два буфера выбранного block size и вызывает
-тот же `process_block`, который позднее будет вызываться Linux-аудиобэкендом.
+тот же `process_block`, который теперь использует Linux-аудиобэкенд.
 Он не сохраняет весь звук и не пишет WAV. Вместо этого считает:
 
 - число обработанных frames;
@@ -123,7 +123,7 @@ cargo run -p mcore-cli -- probe examples/first-pulse \
 
 ## Границы этапа
 
-В этом этапе нет:
+На момент завершения этого этапа в нём не было:
 
 - PipeWire или JACK;
 - запуска физического аудиоустройства;
@@ -133,5 +133,6 @@ cargo run -p mcore-cli -- probe examples/first-pulse \
 - микшера, bus processing и автоматизации;
 - передачи watcher-снимка звучащему движку.
 
-Следующий патч `realtime-audio-output` подключит engine к Linux-выводу. Hot
+Следующий патч `realtime-audio-output` уже подключил engine к Linux-выводу; его
+контракт описан в [`realtime-audio-output.md`](realtime-audio-output.md). Hot
 reload и mixer остаются отдельными этапами roadmap.

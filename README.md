@@ -11,12 +11,11 @@ MCORE не строится как копия FL Studio. Основа проек
 
 ## Текущее состояние
 
-Репозиторий завершил этап `scheduler-and-synth`.
+Репозиторий завершил этап `realtime-audio-output`.
 
 Уже есть:
 
-- Cargo workspace из шести библиотечных/исполняемых слоёв без сторонних
-  зависимостей;
+- Cargo workspace из семи изолированных слоёв;
 - точные сокращённые дроби для времени, темпа и интервалов;
 - независимые музыкальные часы и связи между ними;
 - высота как ступень строя, отношение/центы или частота, а не MIDI `0..127`;
@@ -38,11 +37,18 @@ MCORE не строится как копия FL Studio. Основа проек
 - полифонический sine-синтезатор с предвыделенным пулом голосов;
 - детерминированный voice stealing;
 - headless backend и команда `mcore probe` для проверки DSP без
-  аудиоустройства.
+  аудиоустройства;
+- общий transport и trait выходного backend;
+- реальное stereo-воспроизведение через PipeWire (`pw-cat`);
+- альтернативный JACK callback, включаемый feature `jack-backend`;
+- `mcore play`, однократное воспроизведение и `--loop` с остановкой по Enter;
+- выбор sample rate/block size для PipeWire и строгая проверка серверной
+  геометрии JACK;
+- атомарные счётчики блоков, frames, underrun, нот, циклов и voice stealing.
 
-Пока нет PipeWire/JACK-вывода, Play/Stop, применения изменений во время
-звучания и микшера. Это следующие самостоятельные патчи, а не скрытые заглушки
-в текущем коде.
+Пока нет применения изменений во время звучания и микшера. `mcore watch`
+проверяет новый текст и хранит последний исправный документ, но активный
+аудиоснимок не заменяет. Это граница следующего патча `hot-reload`.
 
 ## Быстрая проверка
 
@@ -58,6 +64,37 @@ cargo run -p mcore-cli -- check examples/first-pulse
 cargo run -p mcore-cli -- probe examples/first-pulse
 ```
 
+## Настоящее воспроизведение
+
+Для основного пути в `PATH` нужен `pw-cat`, а PipeWire и WirePlumber должны
+работать в пользовательской сессии:
+
+```bash
+cargo run -p mcore-cli -- play examples/first-pulse
+```
+
+Явный выбор геометрии и бесконечный цикл:
+
+```bash
+cargo run -p mcore-cli -- play examples/first-pulse \
+  --backend pipewire --sample-rate 48000 --block-size 256 --voices 64 --loop
+```
+
+При `--loop` Enter отправляет transport запрос Stop. Без `--loop` композиция
+завершается на последней границе события.
+
+JACK является необязательной сборочной feature. На Manjaro/Arch для сборки
+нужны `pkgconf` и один поставщик JACK API — обычно `pipewire-jack` либо
+`jack2`:
+
+```bash
+cargo run -p mcore-cli --features jack-backend -- \
+  play examples/first-pulse --backend jack
+```
+
+JACK-сервер владеет sample rate и block size. Если эти параметры переданы
+явно, MCORE требует точного совпадения и не меняет глобальную настройку сервера.
+
 Для работы через внешний редактор:
 
 ```bash
@@ -65,8 +102,8 @@ cargo run -p mcore-cli -- watch examples/first-pulse
 ```
 
 Исправный файл заменяет последний документ целиком. Ошибочная версия показывает
-диагностику и не уничтожает предыдущую. Аудиоустройство пока не открывается,
-поэтому watcher остаётся наблюдением за проектом, а не звуковым hot reload.
+диагностику и не уничтожает предыдущую. Watcher пока остаётся наблюдением за
+проектом, а не звуковым hot reload.
 
 Headless-проба запускает реальный scheduler и sine-DSP, но не создаёт WAV:
 
@@ -82,6 +119,7 @@ cargo run -p mcore-cli -- probe examples/first-pulse \
 
 ```text
 crates/
+  mcore-audio/     transport, PipeWire/JACK output и realtime-счётчики
   mcore-domain/    точная музыкальная модель, не зависящая от UI и аудио
   mcore-engine/    предвыделенные sine-голоса и headless DSP backend
   mcore-language/  CST, парсер и сборка музыкального документа
@@ -94,6 +132,7 @@ docs/
   language-direction.md
   product-contract.md
   project-format-v0.md
+  realtime-audio-output.md
   realtime-safety.md
   roadmap.md
   scheduler-and-synth.md

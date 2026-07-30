@@ -16,6 +16,7 @@ REQUIRED_FILES = (
     "docs/language-v0.md",
     "docs/product-contract.md",
     "docs/project-format-v0.md",
+    "docs/realtime-audio-output.md",
     "docs/realtime-safety.md",
     "docs/roadmap.md",
     "docs/scheduler-and-synth.md",
@@ -68,6 +69,7 @@ def check_example_manifest() -> None:
 def check_workspace_members() -> None:
     workspace = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
     for member in (
+        "crates/mcore-audio",
         "crates/mcore-domain",
         "crates/mcore-engine",
         "crates/mcore-language",
@@ -77,6 +79,25 @@ def check_workspace_members() -> None:
     ):
         if f'"{member}"' not in workspace:
             fail(f"workspace does not include {member}")
+
+
+def check_realtime_output_contract() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    required_fragments = (
+        "mcore play",
+        "--backend pipewire",
+        "--features jack-backend",
+        "`hot-reload`",
+    )
+    missing = [fragment for fragment in required_fragments if fragment not in readme]
+    if missing:
+        fail("README lacks realtime output contract: " + ", ".join(missing))
+
+    audio_manifest = (ROOT / "crates/mcore-audio/Cargo.toml").read_text(
+        encoding="utf-8"
+    )
+    if 'jack-backend = ["dep:jack"]' not in audio_manifest:
+        fail("JACK must remain an explicit optional feature")
 
 
 def check_executable_language_example() -> None:
@@ -100,6 +121,7 @@ def main() -> None:
     check_example_manifest()
     check_workspace_members()
     check_executable_language_example()
+    check_realtime_output_contract()
     print("[contract-check] OK")
 
 

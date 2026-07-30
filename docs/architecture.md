@@ -93,15 +93,33 @@ parent_beat = phase + local_beat / rate
 - обработкой заранее выделенных stereo-буферов;
 - headless backend, который прогоняет те же DSP-блоки без аудиоустройства.
 
-Транспорт Play/Stop, общий DSP-граф, микшер, автоматизация и переключение
-снимков появляются в следующих этапах.
+`mcore-audio` добавляет transport Play/Stop поверх движка. Режим `Once`
+заканчивается на последнем frame снимка и заполняет остаток последнего блока
+нулём. Режим `Loop` сбрасывает готовый движок на frame `0`, не перечитывая
+проект и не перестраивая snapshot.
+
+Общий DSP-граф, микшер, автоматизация и переключение снимков появляются в
+следующих этапах.
 
 Он не открывает файлы и не разбирает код.
 
 ### 5. Backends
 
-PipeWire и JACK — заменяемые выходные адаптеры. Выбор backend не должен менять
-музыкальный документ или DSP-граф.
+PipeWire и JACK реализуют общий `OutputBackend`. Выбор backend не меняет
+музыкальный документ или DSP.
+
+Основной PipeWire-путь запускает официальный `pw-cat` в режиме raw stereo
+`f32`. MCORE заранее выделяет planar/interleaved буферы и передаёт блоки из
+обычного producer-потока. Поэтому сборка основного пути не требует заголовков
+PipeWire или Rust FFI.
+
+Необязательная feature `jack-backend` добавляет прямой JACK process callback.
+Она подходит как для JACK2, так и для PipeWire JACK-совместимости. Sample rate
+и block size принадлежат JACK-серверу: явно запрошенное несовпадение
+отвергается до построения snapshot.
+
+Оба backend возвращают одну форму числового отчёта. Строки ошибок и печать
+формируются после callback.
 
 ### 6. UI
 
@@ -113,7 +131,7 @@ CLI, будущий Wayland GUI и headless render являются клиент
 ```text
 mcore-cli -> project/language -> domain
 mcore-cli -> headless-backend -> engine -> scheduler -> domain
-audio-backend -> engine -> scheduler -> domain
+mcore-cli -> audio -> engine -> scheduler -> domain
 future-gui -> application-api -> domain
 ```
 
@@ -139,7 +157,9 @@ future-gui -> application-api -> domain
 - `mcore-scheduler` — clock map, sample schedule, tuning resolution и
   неизменяемый execution snapshot;
 - `mcore-engine` — предвыделенные sine-голоса и headless backend;
-- `mcore-cli` — команды `contracts`, `check`, `probe` и `watch`.
+- `mcore-audio` — transport, общий output trait, PipeWire/JACK и атомарные
+  realtime-счётчики;
+- `mcore-cli` — команды `contracts`, `check`, `play`, `probe` и `watch`.
 
-PipeWire/JACK backend ещё не создаётся: он появляется вместе с работающим
-реальным выводом, а не как платформенная заглушка.
+Watcher пока не передаёт новый snapshot работающему audio transport. Эта
+граница принадлежит следующему патчу `hot-reload`.

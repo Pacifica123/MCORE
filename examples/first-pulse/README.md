@@ -17,6 +17,7 @@
 ```bash
 cargo run -p mcore-cli -- check examples/first-pulse
 cargo run -p mcore-cli -- probe examples/first-pulse
+cargo run -p mcore-cli -- play examples/first-pulse
 ```
 
 Парсер строит 19-EDO, две связанные системы часов, sine-инструмент и дорожку с
@@ -28,3 +29,13 @@ cargo run -p mcore-cli -- probe examples/first-pulse
 `8000..302000` сэмплов. Первая граница равна точному сдвигу `1/3` родительской
 доли, а интервалы внутри паттерна сохраняют исходные пятые доли до последнего
 этапа планирования.
+
+Для непрерывного прослушивания:
+
+```bash
+cargo run -p mcore-cli -- play examples/first-pulse --loop
+```
+
+Каждый цикл снова начинает тот же заранее подготовленный snapshot с frame `0`.
+Watcher и повторная компиляция во время звука подключаются только на этапе
+`hot-reload`.
