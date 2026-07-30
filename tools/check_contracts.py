@@ -15,6 +15,7 @@ REQUIRED_FILES = (
     "docs/architecture.md",
     "docs/hot-reload.md",
     "docs/language-v0.md",
+    "docs/mixer-automation.md",
     "docs/product-contract.md",
     "docs/project-format-v0.md",
     "docs/realtime-audio-output.md",
@@ -75,6 +76,7 @@ def check_workspace_members() -> None:
         "crates/mcore-engine",
         "crates/mcore-language",
         "crates/mcore-live",
+        "crates/mcore-mixer",
         "crates/mcore-project",
         "crates/mcore-scheduler",
         "crates/mcore-cli",
@@ -89,7 +91,7 @@ def check_realtime_output_contract() -> None:
         "mcore play",
         "--backend pipewire",
         "--features jack-backend",
-        "`hot-reload`",
+        "mcore live",
     )
     missing = [fragment for fragment in required_fragments if fragment not in readme]
     if missing:
@@ -132,6 +134,37 @@ def check_hot_reload_contract() -> None:
         fail("hot-reload document lacks: " + ", ".join(missing))
 
 
+def check_mixer_automation_contract() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    required_fragments = (
+        "master, channel, group и aux",
+        "feedback-посылы",
+        "automation lanes",
+        "Первый выбранный рабочий срез U завершён",
+    )
+    missing = [fragment for fragment in required_fragments if fragment not in readme]
+    if missing:
+        fail("README lacks mixer/automation contract: " + ", ".join(missing))
+
+    contract = (ROOT / "docs/mixer-automation.md").read_text(encoding="utf-8")
+    required_fragments = (
+        "base + sum(lane_value * lane_depth)",
+        "feedback_clamps",
+        "Числовые параметры",
+        "Loop и hot reload",
+        "262144",
+    )
+    missing = [fragment for fragment in required_fragments if fragment not in contract]
+    if missing:
+        fail("mixer/automation document lacks: " + ", ".join(missing))
+
+    engine_manifest = (ROOT / "crates/mcore-engine/Cargo.toml").read_text(
+        encoding="utf-8"
+    )
+    if "mcore-mixer" not in engine_manifest:
+        fail("engine must execute the dedicated mcore-mixer runtime")
+
+
 def check_executable_language_example() -> None:
     score = (ROOT / "examples/first-pulse/score/main.mcore").read_text(
         encoding="utf-8"
@@ -140,6 +173,11 @@ def check_executable_language_example() -> None:
         "tuning nineteen = edo(19",
         "clock five = main.rate(5/7).phase(1/3)",
         "instrument pulse = builtin.sine()",
+        "bus music = group(output: master",
+        "send shimmer-return = shimmer -> music",
+        "automation breathe(target: music.gain",
+        "automation flicker(target: music.gain",
+        "-> glass {",
         "play cell.repeat(7).stretch(5/4)",
     )
     missing = [fragment for fragment in required_fragments if fragment not in score]
@@ -155,6 +193,7 @@ def main() -> None:
     check_executable_language_example()
     check_realtime_output_contract()
     check_hot_reload_contract()
+    check_mixer_automation_contract()
     print("[contract-check] OK")
 
 

@@ -111,6 +111,8 @@ define_id!(TrackId);
 define_id!(EventId);
 define_id!(InstrumentId);
 define_id!(BusId);
+define_id!(SendId);
+define_id!(AutomationId);
 
 #[cfg(test)]
 mod tests {

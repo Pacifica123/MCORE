@@ -92,6 +92,64 @@ pub struct InstrumentDeclaration {
     pub span: TextSpan,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BusKindSyntax {
+    Master,
+    Channel,
+    Group,
+    Aux,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BusDeclaration {
+    pub name: Name,
+    pub kind: BusKindSyntax,
+    pub output: Option<Name>,
+    pub gain: Option<RationalLiteral>,
+    pub pan: Option<RationalLiteral>,
+    pub span: TextSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SendDeclaration {
+    pub name: Name,
+    pub source: Name,
+    pub destination: Name,
+    pub gain: Option<RationalLiteral>,
+    pub delay_blocks: u32,
+    pub span: TextSpan,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ParameterKindSyntax {
+    Gain,
+    Pan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParameterTargetSyntax {
+    pub bus: Name,
+    pub kind: ParameterKindSyntax,
+    pub span: TextSpan,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AutomationPointSyntax {
+    pub position: RationalLiteral,
+    pub value: RationalLiteral,
+    pub span: TextSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AutomationDeclaration {
+    pub name: Name,
+    pub target: Option<ParameterTargetSyntax>,
+    pub clock: Option<Name>,
+    pub depth: Option<RationalLiteral>,
+    pub points: Vec<AutomationPointSyntax>,
+    pub span: TextSpan,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Expression {
     Note {
@@ -174,6 +232,9 @@ pub enum Declaration {
     Tuning(TuningDeclaration),
     Clock(ClockDeclaration),
     Instrument(InstrumentDeclaration),
+    Bus(BusDeclaration),
+    Send(SendDeclaration),
+    Automation(AutomationDeclaration),
     Track(TrackDeclaration),
 }
 
@@ -183,6 +244,9 @@ impl Declaration {
             Self::Tuning(declaration) => declaration.span,
             Self::Clock(declaration) => declaration.span,
             Self::Instrument(declaration) => declaration.span,
+            Self::Bus(declaration) => declaration.span,
+            Self::Send(declaration) => declaration.span,
+            Self::Automation(declaration) => declaration.span,
             Self::Track(declaration) => declaration.span,
         }
     }

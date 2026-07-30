@@ -106,6 +106,7 @@ name = "mcore-engine"
 version = "0.1.0"
 dependencies = [
  "mcore-domain",
+ "mcore-mixer",
  "mcore-scheduler",
 ]
 
@@ -124,6 +125,14 @@ dependencies = [
  "mcore-domain",
  "mcore-engine",
  "mcore-project",
+ "mcore-scheduler",
+]
+
+[[package]]
+name = "mcore-mixer"
+version = "0.1.0"
+dependencies = [
+ "mcore-domain",
  "mcore-scheduler",
 ]
 

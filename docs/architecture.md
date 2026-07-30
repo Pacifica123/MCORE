@@ -27,7 +27,7 @@ flowchart TD
 - часы, их темп, размер, относительную скорость и фазу;
 - строи, интервалы и высоты;
 - стабильные ID;
-- ноты, дорожки, инструменты и базовую маршрутизацию;
+- ноты, дорожки, инструменты, шины, посылы и automation lanes;
 - структурную проверку документа.
 
 Domain не знает о файлах, TOML, PipeWire, JACK, окнах и командах терминала.
@@ -65,8 +65,10 @@ polling-watcher. Поэтому парсер можно использовать
 
 `mcore-scheduler` переводит дробное время в номера сэмплов только для
 конкретного темпа и sample rate. Он строит неизменяемый `ExecutionSnapshot`,
-разрешает частоты и заранее вычисляет приращение фазы и stereo-gain. Исходные
-дроби в документе не заменяются округлёнными значениями.
+разрешает частоты, строит порядок шин, назначает числовые адреса gain/pan,
+переводит automation и задержки в sample-time и заранее вычисляет приращение
+фазы и stereo-gain. Исходные дроби в документе не заменяются округлёнными
+значениями.
 
 Производные часы используют отображение:
 
@@ -93,15 +95,31 @@ parent_beat = phase + local_beat / rate
 - обработкой заранее выделенных stereo-буферов;
 - headless backend, который прогоняет те же DSP-блоки без аудиоустройства.
 
+`mcore-mixer` исполняет подготовленный граф:
+
+- принимает синтезированный stereo-сигнал в числовой индекс шины;
+- складывает несколько automation lanes в один числовой параметр;
+- применяет gain и stereo-balance pan;
+- распространяет основные выходы и посылы в топологическом порядке;
+- читает и пишет заранее выделенные кольца задержанных маршрутов;
+- ограничивает нефинитный или опасно большой feedback и увеличивает только
+  числовой счётчик.
+
+Пути вида `bus:music.gain`, проверка циклов, перевод точных точек в frames и
+размеры delay-колец принадлежат scheduler. В звуковом пути остаются только
+индексы, срезы и числа.
+
 `mcore-audio` добавляет transport Play/Stop поверх движка. Режим `Once`
 заканчивается на последнем frame снимка и заполняет остаток последнего блока
 нулём. Режим `Loop` сбрасывает готовый движок на frame `0`, не перечитывая
 проект и не перестраивая snapshot.
 
-Общий DSP-граф, микшер и автоматизация появляются в следующих этапах.
-Переключение снимка уже реализовано отдельно от будущего микшера: оно
-сбрасывает и восстанавливает голоса нового расписания на текущем transport
-frame, не меняя размер предвыделенного пула.
+При loop-сбросе mixer логически очищает feedback delay поколением, сбрасывает
+automation cursors и начинает тот же снимок с frame `0` без очистки большого
+буфера в callback. При hot reload он переносит новый snapshot, сбрасывает
+голоса, delay-поколение и cursors, а затем восстанавливает ноты и вычисляет
+automation по текущему transport frame. Размеры всех runtime-буферов остаются
+неизменными.
 
 Он не открывает файлы и не разбирает код.
 
@@ -163,8 +181,8 @@ CLI, будущий Wayland GUI и headless render являются клиент
 
 ```text
 mcore-cli -> project/language -> domain
-mcore-cli -> headless-backend -> engine -> scheduler -> domain
-mcore-cli -> audio -> engine -> scheduler -> domain
+mcore-cli -> headless-backend -> engine -> mixer/scheduler -> domain
+mcore-cli -> audio -> engine -> mixer/scheduler -> domain
 mcore-cli -> live -> project/audio/scheduler -> domain
 future-gui -> application-api -> domain
 ```
@@ -189,8 +207,10 @@ future-gui -> application-api -> domain
 - `mcore-language` — токены, CST, parser, diagnostics и compiler;
 - `mcore-project` — manifest, безопасная загрузка и last-valid watcher;
 - `mcore-scheduler` — clock map, sample schedule, tuning resolution и
-  неизменяемый execution snapshot;
-- `mcore-engine` — предвыделенные sine-голоса и headless backend;
+  неизменяемый execution snapshot, числовые параметры и подготовленный граф;
+- `mcore-mixer` — предвыделенные шины, маршруты, automation и feedback delay;
+- `mcore-engine` — предвыделенные sine-голоса, mixer runtime и headless
+  backend;
 - `mcore-audio` — transport, общий output trait, PipeWire/JACK и атомарные
   realtime-счётчики, а также SPSC-обмен снимками;
 - `mcore-live` — worker компиляции, политика границы и last-good поведение;

@@ -1,3 +1,4 @@
+use mcore_mixer::{MixerConfigError, MixerRuntime, StereoFrame};
 use mcore_scheduler::ExecutionSnapshot;
 use std::error::Error;
 use std::f64::consts::TAU;
@@ -11,6 +12,7 @@ struct Voice {
     end_frame: i64,
     phase: f64,
     phase_step: f64,
+    bus_index: usize,
     left_gain: f32,
     right_gain: f32,
 }
@@ -23,6 +25,7 @@ impl Default for Voice {
             end_frame: 0,
             phase: 0.0,
             phase_step: 0.0,
+            bus_index: 0,
             left_gain: 0.0,
             right_gain: 0.0,
         }
@@ -32,6 +35,7 @@ impl Default for Voice {
 pub struct SineEngine {
     snapshot: Arc<ExecutionSnapshot>,
     voices: Vec<Voice>,
+    mixer: MixerRuntime,
     next_note: usize,
     frame: i64,
     stolen_voices: u64,
@@ -46,9 +50,11 @@ impl SineEngine {
             return Err(EngineConfigError::ZeroVoices);
         }
 
+        let mixer = MixerRuntime::new(snapshot.mixer()).map_err(EngineConfigError::Mixer)?;
         let mut engine = Self {
             snapshot,
             voices: vec![Voice::default(); maximum_voices],
+            mixer,
             next_note: 0,
             frame: 0,
             stolen_voices: 0,
@@ -87,10 +93,17 @@ impl SineEngine {
                 replacement: snapshot.sample_rate().get(),
             });
         }
+        if snapshot.block_frames() != self.snapshot.block_frames() {
+            return Err(SnapshotSwapError::BlockSizeMismatch {
+                current: self.snapshot.block_frames(),
+                replacement: snapshot.block_frames(),
+            });
+        }
 
         let previous = std::mem::replace(&mut self.snapshot, snapshot);
         self.voices.fill(Voice::default());
         self.next_note = 0;
+        self.mixer.reset(self.snapshot.mixer());
         self.prepare_current_frame();
         Ok(previous)
     }
@@ -117,24 +130,31 @@ impl SineEngine {
         let stolen_before = self.stolen_voices;
         let mut started_notes = 0u64;
         let mut ended_voices = 0u64;
+        let mut feedback_clamps = 0u64;
 
         for (left_sample, right_sample) in left.iter_mut().zip(right.iter_mut()) {
             ended_voices += self.release_finished(self.frame);
             started_notes += self.trigger_ready(self.frame);
 
-            let mut mixed_left = 0.0f32;
-            let mut mixed_right = 0.0f32;
+            self.mixer.begin_frame(self.snapshot.mixer(), self.frame);
             for voice in &mut self.voices {
                 if !voice.active {
                     continue;
                 }
                 let sample = voice.phase.sin() as f32;
-                mixed_left += sample * voice.left_gain;
-                mixed_right += sample * voice.right_gain;
+                self.mixer.add_input(
+                    voice.bus_index,
+                    StereoFrame {
+                        left: sample * voice.left_gain,
+                        right: sample * voice.right_gain,
+                    },
+                );
                 voice.phase = (voice.phase + voice.phase_step) % TAU;
             }
-            *left_sample = mixed_left;
-            *right_sample = mixed_right;
+            let (mixed, mixer_report) = self.mixer.finish_frame(self.snapshot.mixer());
+            *left_sample = mixed.left;
+            *right_sample = mixed.right;
+            feedback_clamps += mixer_report.feedback_clamps;
             self.frame += 1;
         }
 
@@ -143,6 +163,7 @@ impl SineEngine {
             started_notes,
             ended_voices,
             stolen_voices: self.stolen_voices - stolen_before,
+            feedback_clamps,
         })
     }
 
@@ -151,6 +172,7 @@ impl SineEngine {
         self.next_note = 0;
         self.frame = 0;
         self.stolen_voices = 0;
+        self.mixer.reset(self.snapshot.mixer());
         self.prepare_current_frame();
     }
 
@@ -211,6 +233,7 @@ impl SineEngine {
             end_frame: note.end_frame(),
             phase,
             phase_step: note.phase_step_radians(),
+            bus_index: note.output_bus_index(),
             left_gain: note.left_gain(),
             right_gain: note.right_gain(),
         };
@@ -235,12 +258,14 @@ impl SineEngine {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EngineConfigError {
     ZeroVoices,
+    Mixer(MixerConfigError),
 }
 
 impl fmt::Display for EngineConfigError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ZeroVoices => write!(formatter, "maximum voice count must be greater than zero"),
+            Self::Mixer(error) => error.fmt(formatter),
         }
     }
 }
@@ -250,6 +275,7 @@ impl Error for EngineConfigError {}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SnapshotSwapError {
     SampleRateMismatch { current: u32, replacement: u32 },
+    BlockSizeMismatch { current: usize, replacement: usize },
 }
 
 impl fmt::Display for SnapshotSwapError {
@@ -261,6 +287,13 @@ impl fmt::Display for SnapshotSwapError {
             } => write!(
                 formatter,
                 "cannot replace a {current} Hz snapshot with a {replacement} Hz snapshot"
+            ),
+            Self::BlockSizeMismatch {
+                current,
+                replacement,
+            } => write!(
+                formatter,
+                "cannot replace a {current}-frame mixer snapshot with a {replacement}-frame snapshot"
             ),
         }
     }
@@ -274,6 +307,7 @@ pub enum ProcessError {
     BlockLengthOutsideI64,
     TimelineOverflow,
     SnapshotSampleRateMismatch { current: u32, replacement: u32 },
+    SnapshotBlockSizeMismatch { current: usize, replacement: usize },
 }
 
 impl fmt::Display for ProcessError {
@@ -296,6 +330,13 @@ impl fmt::Display for ProcessError {
                 formatter,
                 "realtime snapshot rate mismatch: current={current} Hz, replacement={replacement} Hz"
             ),
+            Self::SnapshotBlockSizeMismatch {
+                current,
+                replacement,
+            } => write!(
+                formatter,
+                "realtime snapshot block mismatch: current={current} frames, replacement={replacement} frames"
+            ),
         }
     }
 }
@@ -312,6 +353,13 @@ impl From<SnapshotSwapError> for ProcessError {
                 current,
                 replacement,
             },
+            SnapshotSwapError::BlockSizeMismatch {
+                current,
+                replacement,
+            } => Self::SnapshotBlockSizeMismatch {
+                current,
+                replacement,
+            },
         }
     }
 }
@@ -322,6 +370,7 @@ pub struct ProcessReport {
     pub started_notes: u64,
     pub ended_voices: u64,
     pub stolen_voices: u64,
+    pub feedback_clamps: u64,
 }
 
 #[cfg(test)]
@@ -384,6 +433,8 @@ mod tests {
                 InstrumentKind::BuiltinSine,
             )],
             buses: vec![Bus::new(bus_id.clone(), None)],
+            sends: vec![],
+            automation: vec![],
             tracks: vec![Track::new(
                 TrackId::parse("track:test").expect("valid id"),
                 clock_id.clone(),

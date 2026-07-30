@@ -1,6 +1,6 @@
 use crate::{
-    BipolarValue, BusId, ClockId, EventId, InstrumentId, MusicalDuration, MusicalTime, Pitch,
-    ProjectId, Rational, Tempo, TrackId, Tuning, UnitValue,
+    AutomationId, BipolarValue, BusId, ClockId, EventId, InstrumentId, MusicalDuration,
+    MusicalTime, Pitch, ProjectId, Rational, SendId, Tempo, TrackId, Tuning, UnitValue,
 };
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
@@ -153,23 +153,224 @@ impl Instrument {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BusKind {
+    Master,
+    Channel,
+    Group,
+    Aux,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Bus {
     id: BusId,
+    kind: BusKind,
     output: Option<BusId>,
+    gain: UnitValue,
+    pan: BipolarValue,
 }
 
 impl Bus {
-    pub const fn new(id: BusId, output: Option<BusId>) -> Self {
-        Self { id, output }
+    /// Compatibility constructor for documents created before the mixer stage.
+    ///
+    /// A terminal bus is treated as the master. A routed bus is treated as a
+    /// group. New code should use [`Self::with_mixer`].
+    pub fn new(id: BusId, output: Option<BusId>) -> Self {
+        let kind = if output.is_none() {
+            BusKind::Master
+        } else {
+            BusKind::Group
+        };
+        Self::with_mixer(
+            id,
+            kind,
+            output,
+            UnitValue::new(Rational::ONE).expect("constant unit gain"),
+            BipolarValue::new(Rational::ZERO).expect("constant center pan"),
+        )
+    }
+
+    pub const fn with_mixer(
+        id: BusId,
+        kind: BusKind,
+        output: Option<BusId>,
+        gain: UnitValue,
+        pan: BipolarValue,
+    ) -> Self {
+        Self {
+            id,
+            kind,
+            output,
+            gain,
+            pan,
+        }
     }
 
     pub fn id(&self) -> &BusId {
         &self.id
     }
 
+    pub const fn kind(&self) -> BusKind {
+        self.kind
+    }
+
     pub fn output(&self) -> Option<&BusId> {
         self.output.as_ref()
+    }
+
+    pub const fn gain(&self) -> UnitValue {
+        self.gain
+    }
+
+    pub const fn pan(&self) -> BipolarValue {
+        self.pan
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BusSend {
+    id: SendId,
+    source: BusId,
+    destination: BusId,
+    gain: UnitValue,
+    delay_blocks: u32,
+}
+
+impl BusSend {
+    pub const fn new(
+        id: SendId,
+        source: BusId,
+        destination: BusId,
+        gain: UnitValue,
+        delay_blocks: u32,
+    ) -> Self {
+        Self {
+            id,
+            source,
+            destination,
+            gain,
+            delay_blocks,
+        }
+    }
+
+    pub fn id(&self) -> &SendId {
+        &self.id
+    }
+
+    pub fn source(&self) -> &BusId {
+        &self.source
+    }
+
+    pub fn destination(&self) -> &BusId {
+        &self.destination
+    }
+
+    pub const fn gain(&self) -> UnitValue {
+        self.gain
+    }
+
+    pub const fn delay_blocks(&self) -> u32 {
+        self.delay_blocks
+    }
+
+    pub const fn is_delayed(&self) -> bool {
+        self.delay_blocks > 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ParameterKind {
+    Gain,
+    Pan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParameterTarget {
+    bus: BusId,
+    kind: ParameterKind,
+}
+
+impl ParameterTarget {
+    pub const fn new(bus: BusId, kind: ParameterKind) -> Self {
+        Self { bus, kind }
+    }
+
+    pub fn bus(&self) -> &BusId {
+        &self.bus
+    }
+
+    pub const fn kind(&self) -> ParameterKind {
+        self.kind
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AutomationPoint {
+    position_beats: Rational,
+    value: BipolarValue,
+}
+
+impl AutomationPoint {
+    pub const fn new(position_beats: Rational, value: BipolarValue) -> Self {
+        Self {
+            position_beats,
+            value,
+        }
+    }
+
+    pub const fn position_beats(self) -> Rational {
+        self.position_beats
+    }
+
+    pub const fn value(self) -> BipolarValue {
+        self.value
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AutomationLane {
+    id: AutomationId,
+    target: ParameterTarget,
+    clock: ClockId,
+    depth: BipolarValue,
+    points: Vec<AutomationPoint>,
+}
+
+impl AutomationLane {
+    pub fn new(
+        id: AutomationId,
+        target: ParameterTarget,
+        clock: ClockId,
+        depth: BipolarValue,
+        points: Vec<AutomationPoint>,
+    ) -> Self {
+        Self {
+            id,
+            target,
+            clock,
+            depth,
+            points,
+        }
+    }
+
+    pub fn id(&self) -> &AutomationId {
+        &self.id
+    }
+
+    pub const fn target(&self) -> &ParameterTarget {
+        &self.target
+    }
+
+    pub fn clock(&self) -> &ClockId {
+        &self.clock
+    }
+
+    pub const fn depth(&self) -> BipolarValue {
+        self.depth
+    }
+
+    pub fn points(&self) -> &[AutomationPoint] {
+        &self.points
     }
 }
 
@@ -281,6 +482,8 @@ pub struct ProjectDocument {
     pub tunings: Vec<Tuning>,
     pub instruments: Vec<Instrument>,
     pub buses: Vec<Bus>,
+    pub sends: Vec<BusSend>,
+    pub automation: Vec<AutomationLane>,
     pub tracks: Vec<Track>,
 }
 
@@ -299,6 +502,11 @@ impl ProjectDocument {
             self.instruments.iter().map(|item| item.id().as_str()),
         )?;
         let buses = unique_map("bus", self.buses.iter().map(|item| item.id().as_str()))?;
+        unique_set("send", self.sends.iter().map(|item| item.id().as_str()))?;
+        unique_set(
+            "automation",
+            self.automation.iter().map(|item| item.id().as_str()),
+        )?;
         unique_set("track", self.tracks.iter().map(|item| item.id().as_str()))?;
 
         for clock in &self.clocks {
@@ -323,24 +531,113 @@ impl ProjectDocument {
             }),
         )?;
 
+        let masters = self
+            .buses
+            .iter()
+            .filter(|bus| bus.kind() == BusKind::Master)
+            .count();
+        if masters != 1 {
+            return Err(DocumentError::MasterBusCount { actual: masters });
+        }
+
+        let mut immediate_routes = Vec::new();
         for bus in &self.buses {
-            if let Some(output) = bus.output() {
-                if !buses.contains_key(output.as_str()) {
-                    return Err(DocumentError::missing(
-                        "bus",
-                        bus.id().as_str(),
-                        "output",
-                        output.as_str(),
-                    ));
+            match (bus.kind(), bus.output()) {
+                (BusKind::Master, Some(_)) => {
+                    return Err(DocumentError::InvalidBusOutput {
+                        bus_id: bus.id().as_str().to_owned(),
+                        reason: "the master bus must not have a main output",
+                    });
+                }
+                (BusKind::Master, None) => {}
+                (_, None) => {
+                    return Err(DocumentError::InvalidBusOutput {
+                        bus_id: bus.id().as_str().to_owned(),
+                        reason: "channel, group, and aux buses need a main output",
+                    });
+                }
+                (_, Some(output)) => {
+                    if !buses.contains_key(output.as_str()) {
+                        return Err(DocumentError::missing(
+                            "bus",
+                            bus.id().as_str(),
+                            "output",
+                            output.as_str(),
+                        ));
+                    }
+                    immediate_routes.push((bus.id().as_str(), output.as_str()));
                 }
             }
         }
-        validate_parent_chain(
-            "bus",
-            self.buses
-                .iter()
-                .map(|item| (item.id().as_str(), item.output().map(BusId::as_str))),
-        )?;
+
+        for send in &self.sends {
+            if !buses.contains_key(send.source().as_str()) {
+                return Err(DocumentError::missing(
+                    "send",
+                    send.id().as_str(),
+                    "source",
+                    send.source().as_str(),
+                ));
+            }
+            if !buses.contains_key(send.destination().as_str()) {
+                return Err(DocumentError::missing(
+                    "send",
+                    send.id().as_str(),
+                    "destination",
+                    send.destination().as_str(),
+                ));
+            }
+            if send.is_delayed() {
+                if send.gain().get() >= Rational::ONE {
+                    return Err(DocumentError::NonDecayingFeedback {
+                        send_id: send.id().as_str().to_owned(),
+                        gain: send.gain().get(),
+                    });
+                }
+            } else {
+                immediate_routes.push((send.source().as_str(), send.destination().as_str()));
+            }
+        }
+        validate_acyclic_routes(buses.keys().copied(), immediate_routes.into_iter())?;
+
+        for lane in &self.automation {
+            if !buses.contains_key(lane.target().bus().as_str()) {
+                return Err(DocumentError::missing(
+                    "automation",
+                    lane.id().as_str(),
+                    "target bus",
+                    lane.target().bus().as_str(),
+                ));
+            }
+            if !clocks.contains_key(lane.clock().as_str()) {
+                return Err(DocumentError::missing(
+                    "automation",
+                    lane.id().as_str(),
+                    "clock",
+                    lane.clock().as_str(),
+                ));
+            }
+            if lane.points().is_empty() {
+                return Err(DocumentError::EmptyAutomationLane {
+                    lane_id: lane.id().as_str().to_owned(),
+                });
+            }
+            let mut previous = None;
+            for point in lane.points() {
+                if point.position_beats().is_negative() {
+                    return Err(DocumentError::NegativeAutomationPosition {
+                        lane_id: lane.id().as_str().to_owned(),
+                        position: point.position_beats(),
+                    });
+                }
+                if previous.is_some_and(|value| point.position_beats() <= value) {
+                    return Err(DocumentError::UnorderedAutomationPoints {
+                        lane_id: lane.id().as_str().to_owned(),
+                    });
+                }
+                previous = Some(point.position_beats());
+            }
+        }
 
         let mut event_ids = HashSet::new();
         for track in &self.tracks {
@@ -445,6 +742,58 @@ fn validate_parent_chain<'a>(
     Ok(())
 }
 
+fn validate_acyclic_routes<'a>(
+    bus_ids: impl Iterator<Item = &'a str>,
+    routes: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Result<(), DocumentError> {
+    let ids = bus_ids.collect::<Vec<_>>();
+    let mut indegree = ids
+        .iter()
+        .map(|id| (*id, 0usize))
+        .collect::<HashMap<_, _>>();
+    let mut destinations = HashMap::<&str, Vec<&str>>::new();
+
+    for (source, destination) in routes {
+        destinations.entry(source).or_default().push(destination);
+        let degree = indegree
+            .get_mut(destination)
+            .expect("route references were checked before cycle detection");
+        *degree += 1;
+    }
+
+    let mut ready = indegree
+        .iter()
+        .filter_map(|(id, degree)| (*degree == 0).then_some(*id))
+        .collect::<Vec<_>>();
+    let mut visited = 0usize;
+    while let Some(source) = ready.pop() {
+        visited += 1;
+        if let Some(targets) = destinations.get(source) {
+            for destination in targets {
+                let degree = indegree
+                    .get_mut(destination)
+                    .expect("all destinations are known");
+                *degree -= 1;
+                if *degree == 0 {
+                    ready.push(destination);
+                }
+            }
+        }
+    }
+
+    if visited != ids.len() {
+        let id = indegree
+            .iter()
+            .find_map(|(id, degree)| (*degree > 0).then_some((*id).to_owned()))
+            .unwrap_or_else(|| "unknown".to_owned());
+        return Err(DocumentError::Cycle {
+            entity: "zero-delay bus route",
+            id,
+        });
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DocumentError {
     UnsupportedFormatVersion(u32),
@@ -462,6 +811,27 @@ pub enum DocumentError {
         owner_id: String,
         field: &'static str,
         target_id: String,
+    },
+    MasterBusCount {
+        actual: usize,
+    },
+    InvalidBusOutput {
+        bus_id: String,
+        reason: &'static str,
+    },
+    NonDecayingFeedback {
+        send_id: String,
+        gain: Rational,
+    },
+    EmptyAutomationLane {
+        lane_id: String,
+    },
+    NegativeAutomationPosition {
+        lane_id: String,
+        position: Rational,
+    },
+    UnorderedAutomationPoints {
+        lane_id: String,
     },
     Cycle {
         entity: &'static str,
@@ -523,11 +893,32 @@ impl fmt::Display for DocumentError {
                 formatter,
                 "{owner_entity} {owner_id:?} references missing {field} {target_id:?}"
             ),
-            Self::Cycle { entity, id } => {
+            Self::MasterBusCount { actual } => {
                 write!(
                     formatter,
-                    "{entity} parent chain contains a cycle at {id:?}"
+                    "mixer must contain exactly one master bus, got {actual}"
                 )
+            }
+            Self::InvalidBusOutput { bus_id, reason } => {
+                write!(formatter, "bus {bus_id:?} has an invalid output: {reason}")
+            }
+            Self::NonDecayingFeedback { send_id, gain } => write!(
+                formatter,
+                "delayed send {send_id:?} must have gain below 1, got {gain}"
+            ),
+            Self::EmptyAutomationLane { lane_id } => {
+                write!(formatter, "automation lane {lane_id:?} has no points")
+            }
+            Self::NegativeAutomationPosition { lane_id, position } => write!(
+                formatter,
+                "automation lane {lane_id:?} has a negative point position {position}"
+            ),
+            Self::UnorderedAutomationPoints { lane_id } => write!(
+                formatter,
+                "automation lane {lane_id:?} points must be strictly increasing"
+            ),
+            Self::Cycle { entity, id } => {
+                write!(formatter, "{entity} graph contains a cycle at {id:?}")
             }
         }
     }
@@ -538,13 +929,14 @@ impl Error for DocumentError {}
 #[cfg(test)]
 mod tests {
     use super::{
-        Bus, Clock, ClockRelation, DocumentError, Instrument, InstrumentKind, Meter, NoteEvent,
-        ProjectDocument, ProjectMetadata, Track,
+        AutomationLane, AutomationPoint, Bus, BusKind, BusSend, Clock, ClockRelation,
+        DocumentError, Instrument, InstrumentKind, Meter, NoteEvent, ParameterKind,
+        ParameterTarget, ProjectDocument, ProjectMetadata, Track,
     };
     use crate::{
-        BipolarValue, BusId, ClockId, EventId, Frequency, InstrumentId, MusicalDuration,
-        MusicalTime, Pitch, ProjectId, Rational, Tempo, TimeUnit, TrackId, Tuning, TuningId,
-        TuningReference, UnitValue,
+        AutomationId, BipolarValue, BusId, ClockId, EventId, Frequency, InstrumentId,
+        MusicalDuration, MusicalTime, Pitch, ProjectId, Rational, SendId, Tempo, TimeUnit, TrackId,
+        Tuning, TuningId, TuningReference, UnitValue,
     };
 
     fn valid_document() -> ProjectDocument {
@@ -606,6 +998,8 @@ mod tests {
                 InstrumentKind::BuiltinSine,
             )],
             buses: vec![Bus::new(bus_id.clone(), None)],
+            sends: vec![],
+            automation: vec![],
             tracks: vec![Track::new(
                 TrackId::parse("track:lead").expect("valid id"),
                 child_clock,
@@ -643,16 +1037,75 @@ mod tests {
     #[test]
     fn cyclic_bus_routing_is_rejected() {
         let mut document = valid_document();
+        let master = document.buses[0].clone();
         let first = BusId::parse("bus:first").expect("valid id");
         let second = BusId::parse("bus:second").expect("valid id");
         document.buses = vec![
+            master,
             Bus::new(first.clone(), Some(second.clone())),
             Bus::new(second, Some(first)),
         ];
 
         assert!(matches!(
             document.validate(),
-            Err(DocumentError::Cycle { entity: "bus", .. })
+            Err(DocumentError::Cycle {
+                entity: "zero-delay bus route",
+                ..
+            })
         ));
+    }
+
+    #[test]
+    fn a_feedback_cycle_requires_an_explicit_decaying_delay() {
+        let mut document = valid_document();
+        let master = document.buses[0].id().clone();
+        let group = BusId::parse("bus:group").expect("valid id");
+        document.buses.push(Bus::with_mixer(
+            group.clone(),
+            BusKind::Group,
+            Some(master.clone()),
+            UnitValue::new(Rational::ONE).expect("unit"),
+            BipolarValue::new(Rational::ZERO).expect("center"),
+        ));
+        document.sends.push(BusSend::new(
+            SendId::parse("send:return").expect("valid id"),
+            master,
+            group,
+            UnitValue::new(Rational::new(1, 2).expect("fraction")).expect("unit"),
+            1,
+        ));
+
+        document
+            .validate()
+            .expect("the delayed edge breaks the immediate cycle");
+    }
+
+    #[test]
+    fn multiple_lanes_may_target_the_same_numeric_parameter() {
+        let mut document = valid_document();
+        let clock = document.clocks[0].id().clone();
+        let target = ParameterTarget::new(document.buses[0].id().clone(), ParameterKind::Gain);
+        for name in ["slow", "pulse"] {
+            document.automation.push(AutomationLane::new(
+                AutomationId::parse(format!("automation:{name}")).expect("valid id"),
+                target.clone(),
+                clock.clone(),
+                BipolarValue::new(Rational::new(1, 4).expect("fraction")).expect("depth"),
+                vec![
+                    AutomationPoint::new(
+                        Rational::ZERO,
+                        BipolarValue::new(Rational::ZERO).expect("value"),
+                    ),
+                    AutomationPoint::new(
+                        Rational::ONE,
+                        BipolarValue::new(Rational::ONE).expect("value"),
+                    ),
+                ],
+            ));
+        }
+
+        document
+            .validate()
+            .expect("modulation sources are additive, not exclusive");
     }
 }

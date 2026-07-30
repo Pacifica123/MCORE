@@ -1,11 +1,11 @@
 use mcore_audio::{
     BackendKind, OutputRequest, PlaybackMode, RealtimeRenderer, StopToken, open_output,
 };
-use mcore_domain::{EXPERIMENTAL_FORMAT_VERSION, ProjectDocument, Rational};
+use mcore_domain::{EXPERIMENTAL_FORMAT_VERSION, ParameterKind, ProjectDocument, Rational};
 use mcore_engine::{HeadlessBackend, SineEngine};
 use mcore_live::{LiveEvent, LiveSession, LiveStartError, ReloadPolicy};
 use mcore_project::{Diagnostic, ProjectWatchEvent, ProjectWatcher, load_project};
-use mcore_scheduler::{ExecutionSnapshot, SampleRate, prepare_snapshot};
+use mcore_scheduler::{ExecutionSnapshot, SampleRate, prepare_snapshot_with_block};
 use std::env;
 use std::io;
 use std::path::PathBuf;
@@ -434,6 +434,7 @@ fn live_project(
     let mut session = match LiveSession::start(
         &project,
         sample_rate,
+        descriptor.block_frames,
         policy,
         Duration::from_millis(poll_ms),
         stop.clone(),
@@ -508,12 +509,13 @@ fn live_project(
         }
     };
     println!(
-        "STOP {} block(s), {} output frame(s), {} note start(s), {} reload(s), {} boundary fallback(s), {} underrun(s), {} completed loop(s){}",
+        "STOP {} block(s), {} output frame(s), {} note start(s), {} reload(s), {} boundary fallback(s), {} feedback clamp(s), {} underrun(s), {} completed loop(s){}",
         report.counters.blocks,
         report.counters.output_frames,
         report.counters.started_notes,
         report.counters.applied_reloads,
         report.counters.boundary_fallbacks,
+        report.counters.feedback_clamps,
         report.counters.underruns,
         report.counters.completed_loops,
         if report.stopped { ", requested" } else { "" }
@@ -600,13 +602,15 @@ fn play_project(
             return ExitCode::FAILURE;
         }
     };
-    let snapshot = match prepare_snapshot(project.document(), sample_rate) {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            eprintln!("schedule rejected: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let snapshot =
+        match prepare_snapshot_with_block(project.document(), sample_rate, descriptor.block_frames)
+        {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                eprintln!("schedule rejected: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
     print_schedule_summary(project.document(), &snapshot);
     let engine = match SineEngine::new(Arc::new(snapshot), maximum_voices) {
         Ok(engine) => engine,
@@ -649,12 +653,13 @@ fn play_project(
         }
     };
     println!(
-        "STOP {} block(s), {} output frame(s), {} engine frame(s), {} note start(s), {} stolen voice(s), {} underrun(s), {} completed loop(s){}",
+        "STOP {} block(s), {} output frame(s), {} engine frame(s), {} note start(s), {} stolen voice(s), {} feedback clamp(s), {} underrun(s), {} completed loop(s){}",
         report.counters.blocks,
         report.counters.output_frames,
         report.counters.engine_frames,
         report.counters.started_notes,
         report.counters.stolen_voices,
+        report.counters.feedback_clamps,
         report.counters.underruns,
         report.counters.completed_loops,
         if report.stopped { ", requested" } else { "" }
@@ -703,7 +708,8 @@ fn probe_project(
             return ExitCode::FAILURE;
         }
     };
-    let snapshot = match prepare_snapshot(project.document(), sample_rate) {
+    let snapshot = match prepare_snapshot_with_block(project.document(), sample_rate, block_frames)
+    {
         Ok(snapshot) => snapshot,
         Err(error) => {
             eprintln!("schedule rejected: {error}");
@@ -734,12 +740,13 @@ fn probe_project(
         }
     };
     println!(
-        "HEADLESS {} frame(s), peak {:.6}, rms {:.6}, started {} note(s), stolen {} voice(s), checksum {:016x}",
+        "HEADLESS {} frame(s), peak {:.6}, rms {:.6}, started {} note(s), stolen {} voice(s), feedback clamp(s) {}, checksum {:016x}",
         report.frames,
         report.peak,
         report.rms,
         report.started_notes,
         report.stolen_voices,
+        report.feedback_clamps,
         report.checksum
     );
     ExitCode::SUCCESS
@@ -755,6 +762,26 @@ fn print_schedule_summary(document: &ProjectDocument, snapshot: &ExecutionSnapsh
         snapshot.first_frame().unwrap_or(0),
         snapshot.end_frame().unwrap_or(0)
     );
+    println!(
+        "MIXER {} bus(es), {} route(s), {} numeric parameter(s), {} automation lane(s), {} delayed frame(s)",
+        snapshot.mixer().buses().len(),
+        snapshot.mixer().routes().len(),
+        snapshot.mixer().parameters().len(),
+        snapshot.mixer().automation().len(),
+        snapshot.mixer().total_delay_frames()
+    );
+    for parameter in snapshot.mixer().parameters() {
+        let kind = match parameter.kind() {
+            ParameterKind::Gain => "gain",
+            ParameterKind::Pan => "pan",
+        };
+        println!(
+            "  {} {}.{kind} = {:.6}",
+            parameter.index(),
+            parameter.bus_id(),
+            parameter.base()
+        );
+    }
     if let Some(first) = snapshot.notes().first() {
         println!(
             "first {}: {}..{}, {:.6} Hz",
@@ -812,12 +839,15 @@ fn print_summary(document: &ProjectDocument) {
         .map(|track| track.notes().len())
         .sum();
     println!(
-        "OK {} ({}) — {} tuning(s), {} clock(s), {} instrument(s), {} track(s), {} note event(s)",
+        "OK {} ({}) — {} tuning(s), {} clock(s), {} instrument(s), {} bus(es), {} send(s), {} automation lane(s), {} track(s), {} note event(s)",
         document.metadata.title,
         document.metadata.id,
         document.tunings.len(),
         document.clocks.len(),
         document.instruments.len(),
+        document.buses.len(),
+        document.sends.len(),
+        document.automation.len(),
         document.tracks.len(),
         note_count
     );
@@ -843,6 +873,8 @@ fn print_contracts() {
     println!("output: PipeWire-first stereo playback with JACK fallback");
     println!("transport: play once or loop with atomic stop request");
     println!("live reload: background compile with block/beat/bar/cycle handoff");
+    println!("mixer: numeric gain/pan parameters, groups, sends, and delayed feedback");
+    println!("automation: additive linear lanes prepared in sample time");
     println!("audio input: intentionally outside the product boundary");
     println!("built-in AI: intentionally absent");
 }

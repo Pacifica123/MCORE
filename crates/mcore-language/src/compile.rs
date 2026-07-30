@@ -1,17 +1,20 @@
 use crate::{
-    ClockDeclaration, ClockDefinition, Declaration, Diagnostic, Expression, InstrumentKindSyntax,
-    RationalLiteral, SyntaxTree, TextSpan, TrackDeclaration, TrackStatement, Transform,
+    AutomationDeclaration, BusKindSyntax, ClockDeclaration, ClockDefinition, Declaration,
+    Diagnostic, Expression, InstrumentKindSyntax, ParameterKindSyntax, RationalLiteral,
+    SendDeclaration, SyntaxTree, TextSpan, TrackDeclaration, TrackStatement, Transform,
 };
 use mcore_domain::{
-    BipolarValue, Bus, BusId, Clock, ClockId, ClockRelation, EventId, Frequency, Instrument,
-    InstrumentId, InstrumentKind, Meter, MusicalDuration, MusicalTime, Pitch, ProjectDocument,
-    ProjectMetadata, Rational, Tempo, TimeUnit, Track, TrackId, Tuning, TuningId, TuningReference,
-    UnitValue,
+    AutomationId, AutomationLane, AutomationPoint, BipolarValue, Bus, BusId, BusKind, BusSend,
+    Clock, ClockId, ClockRelation, EventId, Frequency, Instrument, InstrumentId, InstrumentKind,
+    Meter, MusicalDuration, MusicalTime, ParameterKind, ParameterTarget, Pitch, ProjectDocument,
+    ProjectMetadata, Rational, SendId, Tempo, TimeUnit, Track, TrackId, Tuning, TuningId,
+    TuningReference, UnitValue,
 };
 use std::collections::{HashMap, HashSet};
 
 const MAX_REPEAT_COUNT: u32 = 10_000;
 const MAX_EVENTS_PER_TRACK: usize = 100_000;
+const MAX_AUTOMATION_POINTS: usize = 100_000;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CompilationOutput {
@@ -34,15 +37,19 @@ pub fn compile(syntax: &SyntaxTree, metadata: ProjectMetadata) -> CompilationOut
     let (tunings, tuning_ids) = compiler.compile_tunings();
     let (clocks, clock_ids) = compiler.compile_clocks();
     let (instruments, instrument_ids) = compiler.compile_instruments();
-    let master_id = BusId::parse("bus:master").expect("constant master id is valid");
-    let tracks = compiler.compile_tracks(&clock_ids, &tuning_ids, &instrument_ids, &master_id);
+    let (buses, bus_ids) = compiler.compile_buses();
+    let sends = compiler.compile_sends(&bus_ids);
+    let automation = compiler.compile_automation(&bus_ids, &clock_ids);
+    let tracks = compiler.compile_tracks(&clock_ids, &tuning_ids, &instrument_ids, &bus_ids);
 
     let document = ProjectDocument {
         metadata,
         clocks,
         tunings,
         instruments,
-        buses: vec![Bus::new(master_id, None)],
+        buses,
+        sends,
+        automation,
         tracks,
     };
 
@@ -181,6 +188,377 @@ impl Compiler<'_> {
         (instruments, ids)
     }
 
+    fn compile_buses(&mut self) -> (Vec<Bus>, HashMap<String, BusId>) {
+        let declarations = self
+            .syntax
+            .declarations()
+            .iter()
+            .filter_map(|item| {
+                if let Declaration::Bus(declaration) = item {
+                    Some(declaration)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        if declarations.is_empty() {
+            let master_id = BusId::parse("bus:master").expect("constant master id is valid");
+            return (
+                vec![Bus::new(master_id.clone(), None)],
+                HashMap::from([("master".to_owned(), master_id)]),
+            );
+        }
+
+        let mut ids = HashMap::new();
+        for declaration in &declarations {
+            if ids.contains_key(&declaration.name.text) {
+                self.error(
+                    declaration.name.span,
+                    "MCL201",
+                    format!("duplicate bus name {:?}", declaration.name.text),
+                );
+                continue;
+            }
+            match BusId::parse(format!("bus:{}", declaration.name.text)) {
+                Ok(id) => {
+                    ids.insert(declaration.name.text.clone(), id);
+                }
+                Err(error) => self.error(
+                    declaration.name.span,
+                    "MCL202",
+                    format!("invalid bus identifier: {error}"),
+                ),
+            }
+        }
+
+        let mut buses = Vec::new();
+        for declaration in &declarations {
+            let Some(id) = ids.get(&declaration.name.text).cloned() else {
+                continue;
+            };
+            let kind = match declaration.kind {
+                BusKindSyntax::Master => BusKind::Master,
+                BusKindSyntax::Channel => BusKind::Channel,
+                BusKindSyntax::Group => BusKind::Group,
+                BusKindSyntax::Aux => BusKind::Aux,
+            };
+            let output = match &declaration.output {
+                Some(output) => match ids.get(&output.text) {
+                    Some(id) => Some(id.clone()),
+                    None => {
+                        self.error(
+                            output.span,
+                            "MCL205",
+                            format!("unknown output bus {:?}", output.text),
+                        );
+                        None
+                    }
+                },
+                None => None,
+            };
+            if kind == BusKind::Master && declaration.output.is_some() {
+                self.error(
+                    declaration.output.as_ref().expect("checked").span,
+                    "MCL214",
+                    "master bus must not declare an output",
+                );
+            }
+            if kind != BusKind::Master && declaration.output.is_none() {
+                self.error(
+                    declaration.name.span,
+                    "MCL104",
+                    "channel, group, and aux buses require an output field",
+                );
+            }
+
+            let gain = match declaration.gain {
+                Some(literal) => {
+                    let Some(value) = self.rational(literal) else {
+                        continue;
+                    };
+                    match UnitValue::new(value) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            self.error(literal.span, "MCL209", error.to_string());
+                            continue;
+                        }
+                    }
+                }
+                None => UnitValue::new(Rational::ONE).expect("constant unit gain"),
+            };
+            let pan = match declaration.pan {
+                Some(literal) => {
+                    let Some(value) = self.rational(literal) else {
+                        continue;
+                    };
+                    match BipolarValue::new(value) {
+                        Ok(value) => value,
+                        Err(error) => {
+                            self.error(literal.span, "MCL209", error.to_string());
+                            continue;
+                        }
+                    }
+                }
+                None => BipolarValue::new(Rational::ZERO).expect("constant center pan"),
+            };
+            buses.push(Bus::with_mixer(id, kind, output, gain, pan));
+        }
+
+        let master_count = buses
+            .iter()
+            .filter(|bus| bus.kind() == BusKind::Master)
+            .count();
+        if master_count != 1 {
+            let span = declarations
+                .first()
+                .map_or(TextSpan::empty(0), |declaration| declaration.span);
+            self.error(
+                span,
+                "MCL214",
+                format!("mixer requires exactly one master bus, got {master_count}"),
+            );
+        }
+
+        (buses, ids)
+    }
+
+    fn compile_sends(&mut self, bus_ids: &HashMap<String, BusId>) -> Vec<BusSend> {
+        let mut sends = Vec::new();
+        let mut names = HashSet::new();
+        for declaration in self.syntax.declarations().iter().filter_map(|item| {
+            if let Declaration::Send(declaration) = item {
+                Some(declaration)
+            } else {
+                None
+            }
+        }) {
+            if !names.insert(declaration.name.text.clone()) {
+                self.error(
+                    declaration.name.span,
+                    "MCL201",
+                    format!("duplicate send name {:?}", declaration.name.text),
+                );
+                continue;
+            }
+            if let Some(send) = self.compile_send(declaration, bus_ids) {
+                sends.push(send);
+            }
+        }
+        sends
+    }
+
+    fn compile_send(
+        &mut self,
+        declaration: &SendDeclaration,
+        bus_ids: &HashMap<String, BusId>,
+    ) -> Option<BusSend> {
+        let id = match SendId::parse(format!("send:{}", declaration.name.text)) {
+            Ok(id) => id,
+            Err(error) => {
+                self.error(
+                    declaration.name.span,
+                    "MCL202",
+                    format!("invalid send identifier: {error}"),
+                );
+                return None;
+            }
+        };
+        let source = match bus_ids.get(&declaration.source.text) {
+            Some(id) => id.clone(),
+            None => {
+                self.error(
+                    declaration.source.span,
+                    "MCL205",
+                    format!("unknown send source bus {:?}", declaration.source.text),
+                );
+                return None;
+            }
+        };
+        let destination = match bus_ids.get(&declaration.destination.text) {
+            Some(id) => id.clone(),
+            None => {
+                self.error(
+                    declaration.destination.span,
+                    "MCL205",
+                    format!(
+                        "unknown send destination bus {:?}",
+                        declaration.destination.text
+                    ),
+                );
+                return None;
+            }
+        };
+        let gain_literal = declaration.gain?;
+        let gain = match UnitValue::new(self.rational(gain_literal)?) {
+            Ok(value) => value,
+            Err(error) => {
+                self.error(gain_literal.span, "MCL209", error.to_string());
+                return None;
+            }
+        };
+        if declaration.delay_blocks > 0 && gain.get() >= Rational::ONE {
+            self.error(
+                gain_literal.span,
+                "MCL215",
+                "delayed feedback send gain must be below 1",
+            );
+            return None;
+        }
+        Some(BusSend::new(
+            id,
+            source,
+            destination,
+            gain,
+            declaration.delay_blocks,
+        ))
+    }
+
+    fn compile_automation(
+        &mut self,
+        bus_ids: &HashMap<String, BusId>,
+        clock_ids: &HashMap<String, ClockId>,
+    ) -> Vec<AutomationLane> {
+        let mut lanes = Vec::new();
+        let mut names = HashSet::new();
+        for declaration in self.syntax.declarations().iter().filter_map(|item| {
+            if let Declaration::Automation(declaration) = item {
+                Some(declaration)
+            } else {
+                None
+            }
+        }) {
+            if !names.insert(declaration.name.text.clone()) {
+                self.error(
+                    declaration.name.span,
+                    "MCL201",
+                    format!("duplicate automation lane name {:?}", declaration.name.text),
+                );
+                continue;
+            }
+            if let Some(lane) = self.compile_automation_lane(declaration, bus_ids, clock_ids) {
+                lanes.push(lane);
+            }
+        }
+        lanes
+    }
+
+    fn compile_automation_lane(
+        &mut self,
+        declaration: &AutomationDeclaration,
+        bus_ids: &HashMap<String, BusId>,
+        clock_ids: &HashMap<String, ClockId>,
+    ) -> Option<AutomationLane> {
+        if declaration.points.len() > MAX_AUTOMATION_POINTS {
+            self.error(
+                declaration.span,
+                "MCL207",
+                format!(
+                    "automation lane exceeds the safety limit of {MAX_AUTOMATION_POINTS} points"
+                ),
+            );
+            return None;
+        }
+        let id = match AutomationId::parse(format!("automation:{}", declaration.name.text)) {
+            Ok(id) => id,
+            Err(error) => {
+                self.error(
+                    declaration.name.span,
+                    "MCL202",
+                    format!("invalid automation identifier: {error}"),
+                );
+                return None;
+            }
+        };
+        let target = declaration.target.as_ref()?;
+        let bus = match bus_ids.get(&target.bus.text) {
+            Some(id) => id.clone(),
+            None => {
+                self.error(
+                    target.bus.span,
+                    "MCL205",
+                    format!("unknown automation target bus {:?}", target.bus.text),
+                );
+                return None;
+            }
+        };
+        let kind = match target.kind {
+            ParameterKindSyntax::Gain => ParameterKind::Gain,
+            ParameterKindSyntax::Pan => ParameterKind::Pan,
+        };
+        let clock_name = declaration.clock.as_ref()?;
+        let clock = match clock_ids.get(&clock_name.text) {
+            Some(id) => id.clone(),
+            None => {
+                self.error(
+                    clock_name.span,
+                    "MCL205",
+                    format!("unknown automation clock {:?}", clock_name.text),
+                );
+                return None;
+            }
+        };
+        let depth = match declaration.depth {
+            Some(literal) => {
+                let value = self.rational(literal)?;
+                match BipolarValue::new(value) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        self.error(literal.span, "MCL209", error.to_string());
+                        return None;
+                    }
+                }
+            }
+            None => BipolarValue::new(Rational::ONE).expect("constant unit depth"),
+        };
+
+        let mut points = Vec::with_capacity(declaration.points.len());
+        let mut previous = None;
+        for point in &declaration.points {
+            let position = self.rational(point.position)?;
+            if position.is_negative() {
+                self.error(
+                    point.position.span,
+                    "MCL216",
+                    "automation point position must not be negative",
+                );
+                continue;
+            }
+            if previous.is_some_and(|value| position <= value) {
+                self.error(
+                    point.position.span,
+                    "MCL216",
+                    "automation points must be strictly increasing",
+                );
+                continue;
+            }
+            previous = Some(position);
+            let value = match BipolarValue::new(self.rational(point.value)?) {
+                Ok(value) => value,
+                Err(error) => {
+                    self.error(point.value.span, "MCL209", error.to_string());
+                    continue;
+                }
+            };
+            points.push(AutomationPoint::new(position, value));
+        }
+        if points.is_empty() {
+            self.error(
+                declaration.span,
+                "MCL216",
+                "automation lane requires at least one valid point",
+            );
+            return None;
+        }
+
+        Some(AutomationLane::new(
+            id,
+            ParameterTarget::new(bus, kind),
+            clock,
+            depth,
+            points,
+        ))
+    }
+
     fn compile_clocks(&mut self) -> (Vec<Clock>, HashMap<String, ClockId>) {
         let mut declarations = HashMap::new();
         let mut order = Vec::new();
@@ -233,7 +611,7 @@ impl Compiler<'_> {
         clock_ids: &HashMap<String, ClockId>,
         tuning_ids: &HashMap<String, TuningId>,
         instrument_ids: &HashMap<String, InstrumentId>,
-        master_id: &BusId,
+        bus_ids: &HashMap<String, BusId>,
     ) -> Vec<Track> {
         let mut tracks = Vec::new();
         let mut names = HashSet::new();
@@ -253,13 +631,9 @@ impl Compiler<'_> {
                 );
                 continue;
             }
-            if let Some(track) = self.compile_track(
-                declaration,
-                clock_ids,
-                tuning_ids,
-                instrument_ids,
-                master_id,
-            ) {
+            if let Some(track) =
+                self.compile_track(declaration, clock_ids, tuning_ids, instrument_ids, bus_ids)
+            {
                 tracks.push(track);
             }
         }
@@ -273,7 +647,7 @@ impl Compiler<'_> {
         clock_ids: &HashMap<String, ClockId>,
         tuning_ids: &HashMap<String, TuningId>,
         instrument_ids: &HashMap<String, InstrumentId>,
-        master_id: &BusId,
+        bus_ids: &HashMap<String, BusId>,
     ) -> Option<Track> {
         let clock_name = declaration.clock.as_ref()?;
         let tuning_name = declaration.tuning.as_ref()?;
@@ -312,14 +686,17 @@ impl Compiler<'_> {
                 return None;
             }
         };
-        if declaration.output.text != "master" {
-            self.error(
-                declaration.output.span,
-                "MCL206",
-                "v0 exposes only the implicit 'master' bus",
-            );
-            return None;
-        }
+        let output_id = match bus_ids.get(&declaration.output.text) {
+            Some(id) => id.clone(),
+            None => {
+                self.error(
+                    declaration.output.span,
+                    "MCL205",
+                    format!("unknown track output bus {:?}", declaration.output.text),
+                );
+                return None;
+            }
+        };
         let track_id = match TrackId::parse(format!("track:{}", declaration.name.text)) {
             Ok(id) => id,
             Err(error) => {
@@ -432,7 +809,7 @@ impl Compiler<'_> {
             track_id,
             clock_id,
             instrument_id,
-            master_id.clone(),
+            output_id,
             notes,
         ))
     }
@@ -851,7 +1228,7 @@ fn rational_for_clock(
 mod tests {
     use super::compile;
     use crate::parse;
-    use mcore_domain::{ProjectId, ProjectMetadata, Rational};
+    use mcore_domain::{BusKind, ParameterKind, ProjectId, ProjectMetadata, Rational};
 
     const SCORE: &str = r#"
 tuning nineteen = edo(19, period: 2/1, reference: 440 Hz)
@@ -866,6 +1243,28 @@ track glass(clock: five, tuning: nineteen, instrument: pulse) -> master {
         note(11, duration: 2/5),
     )
     play cell.repeat(7).stretch(5/4)
+}
+"#;
+
+    const MIXER_SCORE: &str = r#"
+tuning edo12 = edo(12, period: 2/1, reference: 440 Hz)
+clock main = tempo(60 bpm) * meter(4/4)
+instrument sine = builtin.sine()
+bus master = master(gain: 3/4, pan: 0)
+bus lead = channel(output: master, gain: 1/2, pan: -1/4)
+bus echo = aux(output: master, gain: 1/4, pan: 1/4)
+send echo-in = lead -> echo(gain: 1/2)
+send echo-back = echo -> lead(gain: 1/4, delay: 1 block)
+automation slow(target: lead.gain, clock: main, depth: 1/4) {
+    point(0, -1)
+    point(4, 1)
+}
+automation fast(target: lead.gain, clock: main, depth: 1/8) {
+    point(0, 0)
+    point(1, 1)
+}
+track notes(clock: main, tuning: edo12, instrument: sine) -> lead {
+    play note(0, duration: 4)
 }
 "#;
 
@@ -937,5 +1336,38 @@ track glass(clock: five, tuning: nineteen, instrument: pulse) -> master {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn mixer_routes_and_multiple_modulators_compile_to_domain_entities() {
+        let parsed = parse("score/mixer.mcore", MIXER_SCORE);
+        assert!(parsed.diagnostics.is_empty(), "{:#?}", parsed.diagnostics);
+        let compiled = compile(&parsed.syntax, metadata());
+        assert!(
+            compiled.diagnostics.is_empty(),
+            "{:#?}",
+            compiled.diagnostics
+        );
+        let document = compiled.document.expect("valid mixer document");
+
+        assert_eq!(document.buses.len(), 3);
+        assert_eq!(document.sends.len(), 2);
+        assert_eq!(document.automation.len(), 2);
+        assert_eq!(document.tracks[0].output().as_str(), "bus:lead");
+        assert_eq!(
+            document
+                .buses
+                .iter()
+                .find(|bus| bus.id().as_str() == "bus:echo")
+                .expect("echo")
+                .kind(),
+            BusKind::Aux
+        );
+        assert_eq!(document.automation[0].target().kind(), ParameterKind::Gain);
+        assert_eq!(
+            document.automation[0].target(),
+            document.automation[1].target()
+        );
+        assert_eq!(document.sends[1].delay_blocks(), 1);
     }
 }

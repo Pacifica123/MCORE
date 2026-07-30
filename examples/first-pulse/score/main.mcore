@@ -7,7 +7,35 @@ clock five = main.rate(5/7).phase(1/3)
 
 instrument pulse = builtin.sine()
 
-track glass(clock: five, tuning: nineteen, instrument: pulse) -> master {
+bus master = master(gain: 3/4, pan: 0)
+bus music = group(output: master, gain: 4/5, pan: 0)
+bus glass = channel(output: music, gain: 4/5, pan: -1/5)
+bus shimmer = aux(output: master, gain: 1/4, pan: 1/3)
+
+send glass-space = glass -> shimmer(gain: 1/4)
+send music-feedback = music -> shimmer(gain: 1/10)
+send shimmer-return = shimmer -> music(gain: 1/8, delay: 1 block)
+
+// Two independent sources add into the same numeric music.gain parameter.
+automation breathe(target: music.gain, clock: main, depth: 1/10) {
+    point(0, -1)
+    point(7/2, 1)
+    point(7, -1)
+}
+
+automation flicker(target: music.gain, clock: five, depth: 1/20) {
+    point(0, 0)
+    point(5/2, 1)
+    point(5, 0)
+}
+
+automation orbit(target: shimmer.pan, clock: five, depth: 1/3) {
+    point(0, -1)
+    point(5/2, 1)
+    point(5, -1)
+}
+
+track glass(clock: five, tuning: nineteen, instrument: pulse) -> glass {
     // One exact beat before the finite transforms below.
     let cell = seq(
         note(0, duration: 1/5),

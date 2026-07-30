@@ -1,8 +1,10 @@
 use crate::lexer::lex;
 use crate::{
-    ClockDeclaration, ClockDefinition, Declaration, Diagnostic, Expression, InstrumentDeclaration,
-    InstrumentKindSyntax, Name, RationalLiteral, SyntaxToken, SyntaxTokenKind, SyntaxTree,
-    TextSpan, TrackDeclaration, TrackStatement, Transform, TuningDeclaration,
+    AutomationDeclaration, AutomationPointSyntax, BusDeclaration, BusKindSyntax, ClockDeclaration,
+    ClockDefinition, Declaration, Diagnostic, Expression, InstrumentDeclaration,
+    InstrumentKindSyntax, Name, ParameterKindSyntax, ParameterTargetSyntax, RationalLiteral,
+    SendDeclaration, SyntaxToken, SyntaxTokenKind, SyntaxTree, TextSpan, TrackDeclaration,
+    TrackStatement, Transform, TuningDeclaration,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -58,12 +60,18 @@ impl Parser<'_> {
                 self.parse_clock().map(Declaration::Clock)
             } else if self.at_keyword("instrument") {
                 self.parse_instrument().map(Declaration::Instrument)
+            } else if self.at_keyword("bus") {
+                self.parse_bus().map(Declaration::Bus)
+            } else if self.at_keyword("send") {
+                self.parse_send().map(Declaration::Send)
+            } else if self.at_keyword("automation") {
+                self.parse_automation().map(Declaration::Automation)
             } else if self.at_keyword("track") {
                 self.parse_track().map(Declaration::Track)
             } else {
                 self.error_current(
                     "MCL100",
-                    "expected a top-level declaration: tuning, clock, instrument, or track",
+                    "expected a top-level declaration: tuning, clock, instrument, bus, send, automation, or track",
                 );
                 self.recover_top_level();
                 None
@@ -229,6 +237,320 @@ impl Parser<'_> {
         Some(InstrumentDeclaration {
             name,
             kind: InstrumentKindSyntax::BuiltinSine,
+            span: start.cover(end),
+        })
+    }
+
+    fn parse_bus(&mut self) -> Option<BusDeclaration> {
+        let start = self.expect_keyword("bus")?.span;
+        let name = self.expect_name("expected bus name")?;
+        self.expect(SyntaxTokenKind::Equals, "expected '=' after bus name")?;
+        let kind_name = self.expect_name("expected bus kind")?;
+        let kind = match kind_name.text.as_str() {
+            "master" => BusKindSyntax::Master,
+            "channel" => BusKindSyntax::Channel,
+            "group" => BusKindSyntax::Group,
+            "aux" => BusKindSyntax::Aux,
+            unknown => {
+                self.error(
+                    kind_name.span,
+                    "MCL103",
+                    format!(
+                        "unknown bus kind {unknown:?}; expected master, channel, group, or aux"
+                    ),
+                );
+                BusKindSyntax::Group
+            }
+        };
+        self.expect(
+            SyntaxTokenKind::LeftParenthesis,
+            "expected '(' after bus kind",
+        )?;
+
+        let mut output = None;
+        let mut gain = None;
+        let mut pan = None;
+        while !self.at(SyntaxTokenKind::RightParenthesis) && !self.at(SyntaxTokenKind::EndOfFile) {
+            let field = self.expect_name("expected bus field name")?;
+            self.expect(SyntaxTokenKind::Colon, "expected ':' after bus field")?;
+            match field.text.as_str() {
+                "output" => {
+                    let value = self.expect_name("expected output bus name")?;
+                    self.set_name_field(&mut output, field.span, value, "output");
+                }
+                "gain" => {
+                    let value = self.parse_rational()?;
+                    self.set_literal_field(&mut gain, field.span, value, "gain");
+                }
+                "pan" => {
+                    let value = self.parse_rational()?;
+                    self.set_literal_field(&mut pan, field.span, value, "pan");
+                }
+                unknown => {
+                    self.error(
+                        field.span,
+                        "MCL103",
+                        format!("unknown bus field {unknown:?}; expected output, gain, or pan"),
+                    );
+                    self.recover_until(&[
+                        SyntaxTokenKind::Comma,
+                        SyntaxTokenKind::RightParenthesis,
+                    ]);
+                }
+            }
+            if self.at(SyntaxTokenKind::Comma) {
+                self.bump();
+            } else if !self.at(SyntaxTokenKind::RightParenthesis) {
+                self.error_current("MCL100", "expected ',' between bus fields");
+                self.recover_until(&[SyntaxTokenKind::Comma, SyntaxTokenKind::RightParenthesis]);
+                if self.at(SyntaxTokenKind::Comma) {
+                    self.bump();
+                }
+            }
+        }
+        let end = self
+            .expect(
+                SyntaxTokenKind::RightParenthesis,
+                "expected ')' after bus declaration",
+            )?
+            .span;
+
+        Some(BusDeclaration {
+            name,
+            kind,
+            output,
+            gain,
+            pan,
+            span: start.cover(end),
+        })
+    }
+
+    fn parse_send(&mut self) -> Option<SendDeclaration> {
+        let start = self.expect_keyword("send")?.span;
+        let name = self.expect_name("expected send name")?;
+        self.expect(SyntaxTokenKind::Equals, "expected '=' after send name")?;
+        let source = self.expect_name("expected send source bus")?;
+        self.expect(SyntaxTokenKind::Arrow, "expected '->' in send route")?;
+        let destination = self.expect_name("expected send destination bus")?;
+        self.expect(
+            SyntaxTokenKind::LeftParenthesis,
+            "expected '(' after send destination",
+        )?;
+
+        let mut gain = None;
+        let mut delay_blocks = None;
+        while !self.at(SyntaxTokenKind::RightParenthesis) && !self.at(SyntaxTokenKind::EndOfFile) {
+            let field = self.expect_name("expected send field name")?;
+            self.expect(SyntaxTokenKind::Colon, "expected ':' after send field")?;
+            match field.text.as_str() {
+                "gain" => {
+                    let value = self.parse_rational()?;
+                    self.set_literal_field(&mut gain, field.span, value, "gain");
+                }
+                "delay" => {
+                    let token = self.expect(
+                        SyntaxTokenKind::Integer,
+                        "expected integer delay block count",
+                    )?;
+                    let value = self.parse_u32_token(
+                        &token,
+                        "MCL101",
+                        "delay block count must fit 0..4294967295",
+                    )?;
+                    let unit = self.expect_name("expected 'block' after delay count")?;
+                    if unit.text != "block" && unit.text != "blocks" {
+                        self.error(unit.span, "MCL103", "send delay unit must be 'block'");
+                    }
+                    if delay_blocks.replace(value).is_some() {
+                        self.error(field.span, "MCL102", "duplicate send field 'delay'");
+                    }
+                }
+                unknown => {
+                    self.error(
+                        field.span,
+                        "MCL103",
+                        format!("unknown send field {unknown:?}; expected gain or delay"),
+                    );
+                    self.recover_until(&[
+                        SyntaxTokenKind::Comma,
+                        SyntaxTokenKind::RightParenthesis,
+                    ]);
+                }
+            }
+            if self.at(SyntaxTokenKind::Comma) {
+                self.bump();
+            } else if !self.at(SyntaxTokenKind::RightParenthesis) {
+                self.error_current("MCL100", "expected ',' between send fields");
+                self.recover_until(&[SyntaxTokenKind::Comma, SyntaxTokenKind::RightParenthesis]);
+                if self.at(SyntaxTokenKind::Comma) {
+                    self.bump();
+                }
+            }
+        }
+        let end = self
+            .expect(
+                SyntaxTokenKind::RightParenthesis,
+                "expected ')' after send declaration",
+            )?
+            .span;
+        if gain.is_none() {
+            self.error(name.span, "MCL104", "send is missing required field 'gain'");
+        }
+
+        Some(SendDeclaration {
+            name,
+            source,
+            destination,
+            gain,
+            delay_blocks: delay_blocks.unwrap_or(0),
+            span: start.cover(end),
+        })
+    }
+
+    fn parse_automation(&mut self) -> Option<AutomationDeclaration> {
+        let start = self.expect_keyword("automation")?.span;
+        let name = self.expect_name("expected automation lane name")?;
+        self.expect(
+            SyntaxTokenKind::LeftParenthesis,
+            "expected '(' after automation lane name",
+        )?;
+
+        let mut target = None;
+        let mut clock = None;
+        let mut depth = None;
+        while !self.at(SyntaxTokenKind::RightParenthesis) && !self.at(SyntaxTokenKind::EndOfFile) {
+            let field = self.expect_name("expected automation field name")?;
+            self.expect(
+                SyntaxTokenKind::Colon,
+                "expected ':' after automation field",
+            )?;
+            match field.text.as_str() {
+                "target" => {
+                    let bus = self.expect_name("expected target bus name")?;
+                    self.expect(
+                        SyntaxTokenKind::Dot,
+                        "expected '.' between target bus and parameter",
+                    )?;
+                    let parameter = self.expect_name("expected target parameter name")?;
+                    let kind = match parameter.text.as_str() {
+                        "gain" => ParameterKindSyntax::Gain,
+                        "pan" => ParameterKindSyntax::Pan,
+                        unknown => {
+                            self.error(
+                                parameter.span,
+                                "MCL103",
+                                format!(
+                                    "unknown automatable parameter {unknown:?}; expected gain or pan"
+                                ),
+                            );
+                            ParameterKindSyntax::Gain
+                        }
+                    };
+                    let value = ParameterTargetSyntax {
+                        span: bus.span.cover(parameter.span),
+                        bus,
+                        kind,
+                    };
+                    if target.replace(value).is_some() {
+                        self.error(field.span, "MCL102", "duplicate automation field 'target'");
+                    }
+                }
+                "clock" => {
+                    let value = self.expect_name("expected automation clock name")?;
+                    self.set_name_field(&mut clock, field.span, value, "clock");
+                }
+                "depth" => {
+                    let value = self.parse_rational()?;
+                    self.set_literal_field(&mut depth, field.span, value, "depth");
+                }
+                unknown => {
+                    self.error(
+                        field.span,
+                        "MCL103",
+                        format!(
+                            "unknown automation field {unknown:?}; expected target, clock, or depth"
+                        ),
+                    );
+                    self.recover_until(&[
+                        SyntaxTokenKind::Comma,
+                        SyntaxTokenKind::RightParenthesis,
+                    ]);
+                }
+            }
+            if self.at(SyntaxTokenKind::Comma) {
+                self.bump();
+            } else if !self.at(SyntaxTokenKind::RightParenthesis) {
+                self.error_current("MCL100", "expected ',' between automation fields");
+                self.recover_until(&[SyntaxTokenKind::Comma, SyntaxTokenKind::RightParenthesis]);
+                if self.at(SyntaxTokenKind::Comma) {
+                    self.bump();
+                }
+            }
+        }
+        self.expect(
+            SyntaxTokenKind::RightParenthesis,
+            "expected ')' after automation fields",
+        )?;
+        self.expect(
+            SyntaxTokenKind::LeftBrace,
+            "expected '{' before automation points",
+        )?;
+
+        let mut points = Vec::new();
+        while !self.at(SyntaxTokenKind::RightBrace) && !self.at(SyntaxTokenKind::EndOfFile) {
+            if !self.at_keyword("point") {
+                self.error_current("MCL100", "expected point(POSITION, VALUE)");
+                self.recover_until(&[SyntaxTokenKind::RightBrace]);
+                break;
+            }
+            let point_start = self.expect_keyword("point")?.span;
+            self.expect(SyntaxTokenKind::LeftParenthesis, "expected '(' after point")?;
+            let position = self.parse_rational()?;
+            self.expect(
+                SyntaxTokenKind::Comma,
+                "expected ',' between point position and value",
+            )?;
+            let value = self.parse_rational()?;
+            let point_end = self
+                .expect(
+                    SyntaxTokenKind::RightParenthesis,
+                    "expected ')' after automation point",
+                )?
+                .span;
+            points.push(AutomationPointSyntax {
+                position,
+                value,
+                span: point_start.cover(point_end),
+            });
+        }
+        let end = self
+            .expect(
+                SyntaxTokenKind::RightBrace,
+                "expected '}' after automation points",
+            )?
+            .span;
+
+        if target.is_none() {
+            self.error(
+                name.span,
+                "MCL104",
+                "automation is missing required field 'target'",
+            );
+        }
+        if clock.is_none() {
+            self.error(
+                name.span,
+                "MCL104",
+                "automation is missing required field 'clock'",
+            );
+        }
+
+        Some(AutomationDeclaration {
+            name,
+            target,
+            clock,
+            depth,
+            points,
             span: start.cover(end),
         })
     }
@@ -635,11 +957,21 @@ impl Parser<'_> {
         value: Name,
         field_name: &str,
     ) {
+        self.set_name_field(slot, field_span, value, field_name);
+    }
+
+    fn set_name_field(
+        &mut self,
+        slot: &mut Option<Name>,
+        field_span: TextSpan,
+        value: Name,
+        field_name: &str,
+    ) {
         if slot.is_some() {
             self.error(
                 field_span,
                 "MCL102",
-                format!("duplicate track field {field_name:?}"),
+                format!("duplicate field {field_name:?}"),
             );
         } else {
             *slot = Some(value);
@@ -775,6 +1107,9 @@ impl Parser<'_> {
             if self.at_keyword("tuning")
                 || self.at_keyword("clock")
                 || self.at_keyword("instrument")
+                || self.at_keyword("bus")
+                || self.at_keyword("send")
+                || self.at_keyword("automation")
                 || self.at_keyword("track")
             {
                 break;

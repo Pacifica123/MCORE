@@ -43,6 +43,7 @@ impl HeadlessBackend {
         let mut sum_squares = 0.0f64;
         let mut checksum = FNV_OFFSET_BASIS;
         let mut started_notes = 0u64;
+        let mut feedback_clamps = 0u64;
         let stolen_before = engine.stolen_voices();
 
         while remaining > 0 {
@@ -50,6 +51,7 @@ impl HeadlessBackend {
                 .map_err(|_| HeadlessError::FrameCountOutsideU64)?;
             let report = engine.process_block(&mut self.left[..block], &mut self.right[..block])?;
             started_notes += report.started_notes;
+            feedback_clamps += report.feedback_clamps;
 
             for (left, right) in self.left[..block].iter().zip(&self.right[..block]) {
                 peak = peak.max(left.abs()).max(right.abs());
@@ -78,6 +80,7 @@ impl HeadlessBackend {
             checksum,
             started_notes,
             stolen_voices: engine.stolen_voices() - stolen_before,
+            feedback_clamps,
         })
     }
 }
@@ -98,6 +101,7 @@ pub struct HeadlessReport {
     pub checksum: u64,
     pub started_notes: u64,
     pub stolen_voices: u64,
+    pub feedback_clamps: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -181,6 +185,8 @@ mod tests {
                 InstrumentKind::BuiltinSine,
             )],
             buses: vec![Bus::new(bus_id.clone(), None)],
+            sends: vec![],
+            automation: vec![],
             tracks: vec![Track::new(
                 TrackId::parse("track:test").expect("valid id"),
                 clock_id.clone(),

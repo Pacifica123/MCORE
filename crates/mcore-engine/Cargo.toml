@@ -8,6 +8,7 @@ description = "Allocation-stable built-in synthesis engine and headless backend 
 publish = false
 
 [dependencies]
+mcore-mixer = { path = "../mcore-mixer" }
 mcore-scheduler = { path = "../mcore-scheduler" }
 
 [dev-dependencies]

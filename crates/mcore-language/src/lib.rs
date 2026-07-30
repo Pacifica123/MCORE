@@ -16,7 +16,8 @@ pub use compile::{CompilationOutput, compile};
 pub use diagnostic::{Diagnostic, DiagnosticSeverity, SourcePosition, SourceRange, TextSpan};
 pub use parser::{ParseOutput, parse};
 pub use syntax::{
-    ClockDeclaration, ClockDefinition, Declaration, Expression, InstrumentDeclaration,
-    InstrumentKindSyntax, Name, RationalLiteral, SyntaxToken, SyntaxTokenKind, SyntaxTree,
-    TrackDeclaration, TrackStatement, Transform, TuningDeclaration,
+    AutomationDeclaration, AutomationPointSyntax, BusDeclaration, BusKindSyntax, ClockDeclaration,
+    ClockDefinition, Declaration, Expression, InstrumentDeclaration, InstrumentKindSyntax, Name,
+    ParameterKindSyntax, ParameterTargetSyntax, RationalLiteral, SendDeclaration, SyntaxToken,
+    SyntaxTokenKind, SyntaxTree, TrackDeclaration, TrackStatement, Transform, TuningDeclaration,
 };

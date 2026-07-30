@@ -14,7 +14,21 @@ clock five = main.rate(5/7).phase(1/3)
 
 instrument pulse = builtin.sine()
 
-track glass(clock: five, tuning: nineteen, instrument: pulse) -> master {
+bus master = master(gain: 3/4, pan: 0)
+bus music = group(output: master, gain: 4/5, pan: 0)
+bus glass = channel(output: music, gain: 4/5, pan: -1/5)
+bus shimmer = aux(output: master, gain: 1/4, pan: 1/3)
+
+send glass-space = glass -> shimmer(gain: 1/4)
+send shimmer-return = shimmer -> music(gain: 1/8, delay: 1 block)
+
+automation breathe(target: music.gain, clock: main, depth: 1/10) {
+    point(0, -1)
+    point(7/2, 1)
+    point(7, -1)
+}
+
+track glass(clock: five, tuning: nineteen, instrument: pulse) -> glass {
     let cell = seq(
         note(0, duration: 1/5),
         rest(duration: 1/5),
@@ -37,7 +51,8 @@ track glass(clock: five, tuning: nineteen, instrument: pulse) -> master {
 
 ```text
 document        = declaration*
-declaration     = tuning | clock | instrument | track
+declaration     = tuning | clock | instrument | bus | send | automation
+                  | track
 
 tuning          = "tuning" name "=" "edo" "(" positive-integer ","
                   "period" ":" rational ","
@@ -50,6 +65,24 @@ derived-clock   = "clock" name "=" name ".rate" "(" rational ")"
                   [ ".phase" "(" rational ")" ]
 
 instrument      = "instrument" name "=" "builtin.sine" "(" ")"
+
+bus             = "bus" name "=" bus-kind "(" [ bus-field
+                  ("," bus-field)* [","] ] ")"
+bus-kind        = "master" | "channel" | "group" | "aux"
+bus-field       = "output" ":" name | "gain" ":" rational
+                  | "pan" ":" rational
+
+send            = "send" name "=" name "->" name "(" send-field
+                  ("," send-field)* [","] ")"
+send-field      = "gain" ":" rational
+                  | "delay" ":" integer ("block" | "blocks")
+
+automation      = "automation" name "(" automation-field
+                  ("," automation-field)* [","] ")" "{"
+                  point+ "}"
+automation-field = "target" ":" name "." ("gain" | "pan")
+                  | "clock" ":" name | "depth" ":" rational
+point           = "point" "(" rational "," rational ")"
 
 track           = "track" name "(" track-field ("," track-field)* [","] ")"
                   "->" name "{" statement* "}"
@@ -90,8 +123,27 @@ transform       = ".repeat" "(" positive-integer ")"
 - `phase(1/3)` означает, что нулевая локальная доля начинается на позиции
   `1/3` в долях родительских часов. В цепочке производных часов фазы
   последовательно переводятся в корневые доли.
+- В документе должна быть ровно одна шина `master`; у неё нет `output`.
+  `channel`, `group` и `aux` обязаны иметь основной выход.
+- `gain` шины по умолчанию равен `1`, `pan` — `0`; глубина automation по
+  умолчанию равна `1`.
+- `send source -> destination` добавляет параллельный маршрут. Без `delay`
+  он участвует в обычном ациклическом графе.
+- `delay: N block` создаёт задержанный маршрут. Один block равен фактическому
+  block size выбранного backend или headless-пробы. `N` должен помещаться в
+  `u32`; ноль эквивалентен мгновенному маршруту.
+- `automation` адресует только `gain` либо `pan`. Позиции точны в долях
+  выбранных часов, значения и `depth` находятся в диапазоне `-1..1`.
+- Между соседними точками значение интерполируется линейно; до первой и после
+  последней точки удерживается крайнее значение.
+- Несколько lanes одного параметра складываются с его базовым значением:
+  `base + Σ(value × depth)`, затем gain ограничивается `0..1`, pan —
+  `-1..1`.
+- Путь дорожки после `->` выбирает входную шину её синтезированного сигнала.
 
-Локальные ноты получают детерминированные ID вида `event:glass.00000`. Они
+Шины, посылы и lanes получают стабильные ID `bus:name`, `send:name` и
+`automation:name`. Локальные ноты получают детерминированные ID вида
+`event:glass.00000`. Они
 устойчивы к изменениям пробелов и комментариев, но считаются временными при
 структурной перестановке выражений. Явные адресуемые ID нот появятся до первой
 автоматизации; текущий формат уже требует явный ID для любой сущности, на
@@ -103,7 +155,14 @@ transform       = ".repeat" "(" positive-integer ")"
   `1200/divisions` центами. Обобщённый EDO произвольного ratio-периода нельзя
   подменять округлённым float, поэтому для него потребуется отдельное domain-
   представление.
-- Есть только `builtin.sine()` без параметров и неявная шина `master`.
+- Есть только `builtin.sine()` без параметров.
+- Автоматизируются только параметры шин `gain` и `pan`.
+- В снимке v0 допускается не больше 64 шин, 256 маршрутов, 256 automation
+  lanes и суммарно 262144 frames задержки.
+- Одна lane содержит не больше 100000 точек. После перевода в sample-time две
+  её точки не могут попасть в один frame.
+- Мгновенный граф маршрутов обязан быть ациклическим. Цикл разрешён только
+  через явно задержанный send с gain меньше `1`.
 - `repeat` конечен: `1..=10000`.
 - Одна дорожка после разворачивания содержит не больше 100000 нот.
 - Нет бесконечного `loop`, функций пользователя, рекурсии, условий, случайности,

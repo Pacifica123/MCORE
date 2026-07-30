@@ -174,6 +174,7 @@ pub struct RealtimeCounterSnapshot {
     pub process_errors: u64,
     pub started_notes: u64,
     pub stolen_voices: u64,
+    pub feedback_clamps: u64,
     pub completed_loops: u64,
     pub applied_reloads: u64,
     pub boundary_fallbacks: u64,
@@ -188,6 +189,7 @@ pub(crate) struct RealtimeCounters {
     process_errors: AtomicU64,
     started_notes: AtomicU64,
     stolen_voices: AtomicU64,
+    feedback_clamps: AtomicU64,
     completed_loops: AtomicU64,
     applied_reloads: AtomicU64,
     boundary_fallbacks: AtomicU64,
@@ -204,6 +206,8 @@ impl RealtimeCounters {
             .fetch_add(report.started_notes, Ordering::Relaxed);
         self.stolen_voices
             .fetch_add(report.stolen_voices, Ordering::Relaxed);
+        self.feedback_clamps
+            .fetch_add(report.feedback_clamps, Ordering::Relaxed);
         self.completed_loops
             .fetch_add(report.completed_loops, Ordering::Relaxed);
         self.applied_reloads
@@ -235,6 +239,7 @@ impl RealtimeCounters {
             process_errors: self.process_errors.load(Ordering::Relaxed),
             started_notes: self.started_notes.load(Ordering::Relaxed),
             stolen_voices: self.stolen_voices.load(Ordering::Relaxed),
+            feedback_clamps: self.feedback_clamps.load(Ordering::Relaxed),
             completed_loops: self.completed_loops.load(Ordering::Relaxed),
             applied_reloads: self.applied_reloads.load(Ordering::Relaxed),
             boundary_fallbacks: self.boundary_fallbacks.load(Ordering::Relaxed),

@@ -6,6 +6,7 @@ members = [
     "crates/mcore-engine",
     "crates/mcore-language",
     "crates/mcore-live",
+    "crates/mcore-mixer",
     "crates/mcore-project",
     "crates/mcore-scheduler",
 ]

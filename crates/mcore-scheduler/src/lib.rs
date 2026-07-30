@@ -7,12 +7,18 @@
 
 #![forbid(unsafe_code)]
 
+mod mixer;
 mod pitch;
 mod time;
 
 use mcore_domain::{
-    BipolarValue, BusId, ClockId, DocumentError, EventId, InstrumentId, InstrumentKind,
-    ProjectDocument, Rational, RationalError, TrackId, UnitValue,
+    AutomationId, BipolarValue, BusId, ClockId, DocumentError, EventId, InstrumentId,
+    InstrumentKind, ProjectDocument, Rational, RationalError, TrackId, UnitValue,
+};
+pub use mixer::{
+    MAX_AUTOMATION_LANES, MAX_DELAY_FRAMES, MAX_MIXER_BUSES, MAX_MIXER_PARAMETERS,
+    MAX_MIXER_ROUTES, MixerSnapshot, ParameterIndex, PreparedAutomationLane,
+    PreparedAutomationPoint, PreparedBus, PreparedParameter, PreparedRoute, PreparedRouteKind,
 };
 pub use pitch::PitchResolutionError;
 use pitch::resolve_pitch;
@@ -23,6 +29,8 @@ use std::fmt;
 use std::num::NonZeroU32;
 pub use time::FrameBoundaryError;
 use time::{ClockBoundaryGrid, ClockTable};
+
+pub const DEFAULT_SCHEDULER_BLOCK_FRAMES: usize = 256;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct SampleRate(NonZeroU32);
@@ -62,6 +70,7 @@ pub struct ScheduledNote {
     track_id: TrackId,
     instrument_id: InstrumentId,
     output: BusId,
+    output_bus_index: usize,
     instrument_kind: InstrumentKind,
     start_frame: i64,
     end_frame: i64,
@@ -86,6 +95,10 @@ impl ScheduledNote {
 
     pub fn output(&self) -> &BusId {
         &self.output
+    }
+
+    pub const fn output_bus_index(&self) -> usize {
+        self.output_bus_index
     }
 
     pub const fn instrument_kind(&self) -> InstrumentKind {
@@ -120,8 +133,10 @@ impl ScheduledNote {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExecutionSnapshot {
     sample_rate: SampleRate,
+    block_frames: usize,
     notes: Vec<ScheduledNote>,
     clock_boundaries: Vec<ClockBoundaryGrid>,
+    mixer: MixerSnapshot,
     first_frame: Option<i64>,
     end_frame: Option<i64>,
 }
@@ -131,8 +146,16 @@ impl ExecutionSnapshot {
         self.sample_rate
     }
 
+    pub const fn block_frames(&self) -> usize {
+        self.block_frames
+    }
+
     pub fn notes(&self) -> &[ScheduledNote] {
         &self.notes
+    }
+
+    pub const fn mixer(&self) -> &MixerSnapshot {
+        &self.mixer
     }
 
     pub const fn first_frame(&self) -> Option<i64> {
@@ -248,12 +271,21 @@ pub fn prepare_snapshot(
     document: &ProjectDocument,
     sample_rate: SampleRate,
 ) -> Result<ExecutionSnapshot, ScheduleError> {
+    prepare_snapshot_with_block(document, sample_rate, DEFAULT_SCHEDULER_BLOCK_FRAMES)
+}
+
+pub fn prepare_snapshot_with_block(
+    document: &ProjectDocument,
+    sample_rate: SampleRate,
+    block_frames: usize,
+) -> Result<ExecutionSnapshot, ScheduleError> {
     document
         .validate()
         .map_err(ScheduleError::InvalidDocument)?;
 
     let clocks = ClockTable::new(&document.clocks, sample_rate)?;
     let clock_boundaries = clocks.boundary_grids(&document.clocks)?;
+    let mixer = mixer::prepare_mixer(document, &clocks, block_frames)?;
     let tunings = document
         .tunings
         .iter()
@@ -329,6 +361,9 @@ pub fn prepare_snapshot(
                 track_id: track.id().clone(),
                 instrument_id: instrument.id().clone(),
                 output: track.output().clone(),
+                output_bus_index: mixer
+                    .bus_index(track.output())
+                    .ok_or_else(|| ScheduleError::MissingBus(track.output().clone()))?,
                 instrument_kind: instrument.kind(),
                 start_frame,
                 end_frame,
@@ -351,8 +386,10 @@ pub fn prepare_snapshot(
 
     Ok(ExecutionSnapshot {
         sample_rate,
+        block_frames,
         notes: scheduled,
         clock_boundaries,
+        mixer,
         first_frame,
         end_frame,
     })
@@ -371,8 +408,26 @@ fn stereo_gains(velocity: UnitValue, pan: BipolarValue) -> (f32, f32) {
 pub enum ScheduleError {
     InvalidDocument(DocumentError),
     TooManyEvents,
+    ZeroBlockSize,
     MissingClock(String),
     MissingInstrument(InstrumentId),
+    MissingBus(BusId),
+    MixerLimit {
+        resource: &'static str,
+        actual: usize,
+        maximum: usize,
+    },
+    DelaySizeOverflow,
+    ParameterAddressOverflow,
+    ImmediateRouteCycle,
+    AutomationFrameBoundary {
+        lane_id: AutomationId,
+        source: FrameBoundaryError,
+    },
+    AutomationPointCollision {
+        lane_id: AutomationId,
+        frame: i64,
+    },
     Arithmetic {
         context: &'static str,
         source: RationalError,
@@ -403,10 +458,40 @@ impl fmt::Display for ScheduleError {
         match self {
             Self::InvalidDocument(error) => write!(formatter, "invalid document: {error}"),
             Self::TooManyEvents => write!(formatter, "event count exceeds addressable memory"),
+            Self::ZeroBlockSize => write!(formatter, "scheduler block size must be positive"),
             Self::MissingClock(id) => write!(formatter, "cannot schedule missing clock {id:?}"),
             Self::MissingInstrument(id) => {
                 write!(formatter, "cannot schedule missing instrument {id}")
             }
+            Self::MissingBus(id) => write!(formatter, "cannot schedule missing bus {id}"),
+            Self::MixerLimit {
+                resource,
+                actual,
+                maximum,
+            } => write!(
+                formatter,
+                "mixer {resource} count {actual} exceeds the realtime limit {maximum}"
+            ),
+            Self::DelaySizeOverflow => {
+                write!(
+                    formatter,
+                    "delayed route storage exceeds addressable memory"
+                )
+            }
+            Self::ParameterAddressOverflow => {
+                write!(formatter, "numeric mixer parameter address exceeds u32")
+            }
+            Self::ImmediateRouteCycle => {
+                write!(formatter, "zero-delay mixer routes contain a cycle")
+            }
+            Self::AutomationFrameBoundary { lane_id, source } => write!(
+                formatter,
+                "automation lane {lane_id} has an unrepresentable point frame: {source}"
+            ),
+            Self::AutomationPointCollision { lane_id, frame } => write!(
+                formatter,
+                "automation lane {lane_id} has multiple exact points rounded to frame {frame}"
+            ),
             Self::Arithmetic { context, source } => {
                 write!(
                     formatter,
@@ -453,10 +538,18 @@ impl Error for ScheduleError {
             Self::InvalidDocument(error) => Some(error),
             Self::Arithmetic { source, .. } => Some(source),
             Self::FrameBoundary { source, .. } => Some(source),
+            Self::AutomationFrameBoundary { source, .. } => Some(source),
             Self::Pitch { source, .. } => Some(source),
             Self::TooManyEvents
+            | Self::ZeroBlockSize
             | Self::MissingClock(_)
             | Self::MissingInstrument(_)
+            | Self::MissingBus(_)
+            | Self::MixerLimit { .. }
+            | Self::DelaySizeOverflow
+            | Self::ParameterAddressOverflow
+            | Self::ImmediateRouteCycle
+            | Self::AutomationPointCollision { .. }
             | Self::DurationBelowOneFrame { .. }
             | Self::AtOrAboveNyquist { .. } => None,
         }
@@ -465,12 +558,13 @@ impl Error for ScheduleError {
 
 #[cfg(test)]
 mod tests {
-    use super::{ClockBoundaryUnit, SampleRate, prepare_snapshot};
+    use super::{ClockBoundaryUnit, SampleRate, prepare_snapshot, prepare_snapshot_with_block};
     use mcore_domain::{
-        BipolarValue, Bus, BusId, Clock, ClockId, ClockRelation, EventId, Frequency, Instrument,
-        InstrumentId, InstrumentKind, Meter, MusicalDuration, MusicalTime, NoteEvent, Pitch,
-        ProjectDocument, ProjectId, ProjectMetadata, Rational, Tempo, TimeUnit, Track, TrackId,
-        Tuning, TuningId, TuningReference, UnitValue,
+        AutomationId, AutomationLane, AutomationPoint, BipolarValue, Bus, BusId, BusKind, BusSend,
+        Clock, ClockId, ClockRelation, EventId, Frequency, Instrument, InstrumentId,
+        InstrumentKind, Meter, MusicalDuration, MusicalTime, NoteEvent, ParameterKind,
+        ParameterTarget, Pitch, ProjectDocument, ProjectId, ProjectMetadata, Rational, SendId,
+        Tempo, TimeUnit, Track, TrackId, Tuning, TuningId, TuningReference, UnitValue,
     };
 
     fn fraction(numerator: i64, denominator: u64) -> Rational {
@@ -537,6 +631,8 @@ mod tests {
                 InstrumentKind::BuiltinSine,
             )],
             buses: vec![Bus::new(bus_id.clone(), None)],
+            sends: vec![],
+            automation: vec![],
             tracks: vec![Track::new(
                 TrackId::parse("track:test").expect("valid track id"),
                 child_id,
@@ -748,5 +844,95 @@ mod tests {
         assert_eq!(snapshot.notes()[1].start_frame(), 16_000);
         assert!((snapshot.notes()[0].frequency_hz() - 880.0).abs() < 1e-9);
         assert!((snapshot.notes()[1].frequency_hz() - 220.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn mixer_paths_become_numeric_addresses_and_block_delays() {
+        let child = ClockId::parse("clock:child").expect("clock");
+        let tuning = TuningId::parse("tuning:nineteen").expect("tuning");
+        let mut document = document_with_notes(
+            Rational::ONE,
+            Rational::ZERO,
+            Rational::from_integer(120),
+            vec![note(
+                "event:mixer",
+                &child,
+                Rational::ZERO,
+                Rational::ONE,
+                &tuning,
+                0,
+            )],
+        );
+        let master = BusId::parse("bus:master").expect("bus");
+        let channel = BusId::parse("bus:channel").expect("bus");
+        let aux = BusId::parse("bus:aux").expect("bus");
+        let unit = UnitValue::new(Rational::ONE).expect("unit");
+        let center = BipolarValue::new(Rational::ZERO).expect("center");
+        document.buses = vec![
+            Bus::with_mixer(master.clone(), BusKind::Master, None, unit, center),
+            Bus::with_mixer(
+                channel.clone(),
+                BusKind::Channel,
+                Some(master.clone()),
+                unit,
+                center,
+            ),
+            Bus::with_mixer(aux.clone(), BusKind::Aux, Some(master), unit, center),
+        ];
+        let track = &document.tracks[0];
+        document.tracks[0] = Track::new(
+            track.id().clone(),
+            track.default_clock().clone(),
+            track.instrument().clone(),
+            channel.clone(),
+            track.notes().to_vec(),
+        );
+        document.sends = vec![
+            BusSend::new(
+                SendId::parse("send:forward").expect("send"),
+                channel.clone(),
+                aux.clone(),
+                UnitValue::new(fraction(1, 2)).expect("gain"),
+                0,
+            ),
+            BusSend::new(
+                SendId::parse("send:return").expect("send"),
+                aux,
+                channel.clone(),
+                UnitValue::new(fraction(1, 4)).expect("gain"),
+                2,
+            ),
+        ];
+        let clock = document.clocks[0].id().clone();
+        let target = ParameterTarget::new(channel.clone(), ParameterKind::Gain);
+        document.automation = ["slow", "fast"]
+            .into_iter()
+            .map(|name| {
+                AutomationLane::new(
+                    AutomationId::parse(format!("automation:{name}")).expect("lane"),
+                    target.clone(),
+                    clock.clone(),
+                    BipolarValue::new(fraction(1, 4)).expect("depth"),
+                    vec![
+                        AutomationPoint::new(Rational::ZERO, center),
+                        AutomationPoint::new(Rational::ONE, center),
+                    ],
+                )
+            })
+            .collect();
+
+        let snapshot =
+            prepare_snapshot_with_block(&document, SampleRate::new(48_000).expect("rate"), 128)
+                .expect("schedule");
+        let address = snapshot
+            .mixer()
+            .parameter_address(&channel, ParameterKind::Gain)
+            .expect("numeric address");
+
+        assert_eq!(snapshot.mixer().buses().len(), 3);
+        assert_eq!(snapshot.mixer().routes().len(), 4);
+        assert_eq!(snapshot.mixer().total_delay_frames(), 256);
+        assert_eq!(snapshot.mixer().automation()[0].target(), address);
+        assert_eq!(snapshot.mixer().automation()[1].target(), address);
     }
 }

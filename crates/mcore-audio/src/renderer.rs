@@ -19,6 +19,7 @@ pub struct RenderBlockReport {
     pub engine_frames: usize,
     pub started_notes: u64,
     pub stolen_voices: u64,
+    pub feedback_clamps: u64,
     pub completed_loops: u64,
     pub applied_reloads: u64,
     pub boundary_fallbacks: u64,
@@ -102,6 +103,7 @@ impl RealtimeRenderer {
         let mut offset = 0usize;
         let mut started_notes = 0u64;
         let mut stolen_voices = 0u64;
+        let mut feedback_clamps = 0u64;
         let mut completed_loops = 0u64;
         let mut reload_state = ReloadBlockState::default();
 
@@ -160,6 +162,7 @@ impl RealtimeRenderer {
                 .process_block(&mut left[offset..end], &mut right[offset..end])?;
             started_notes += report.started_notes;
             stolen_voices += report.stolen_voices;
+            feedback_clamps += report.feedback_clamps;
             offset = end;
         }
 
@@ -181,6 +184,7 @@ impl RealtimeRenderer {
             engine_frames: offset,
             started_notes,
             stolen_voices,
+            feedback_clamps,
             completed_loops,
             applied_reloads: reload_state.applied,
             boundary_fallbacks: reload_state.boundary_fallbacks,
@@ -274,6 +278,8 @@ mod tests {
                 InstrumentKind::BuiltinSine,
             )],
             buses: vec![Bus::new(bus_id.clone(), None)],
+            sends: vec![],
+            automation: vec![],
             tracks: vec![Track::new(
                 TrackId::parse("track:test").expect("valid id"),
                 clock_id.clone(),

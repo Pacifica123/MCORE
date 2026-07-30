@@ -12,7 +12,7 @@ use mcore_audio::{
 };
 use mcore_domain::ClockId;
 use mcore_project::{Diagnostic, LoadedProject, ProjectWatchEvent, ProjectWatcher};
-use mcore_scheduler::{ExecutionSnapshot, SampleRate, ScheduleError, prepare_snapshot};
+use mcore_scheduler::{ExecutionSnapshot, SampleRate, ScheduleError, prepare_snapshot_with_block};
 use std::error::Error;
 use std::fmt;
 use std::path::Path;
@@ -162,6 +162,7 @@ impl LiveSession {
     pub fn start(
         root: impl AsRef<Path>,
         sample_rate: SampleRate,
+        block_frames: usize,
         policy: ReloadPolicy,
         poll_interval: Duration,
         stop: StopToken,
@@ -173,7 +174,7 @@ impl LiveSession {
         let initial_project = watcher.last_good().clone();
         let boundary = policy.resolve(&initial_project)?;
         let initial_snapshot = Arc::new(
-            prepare_snapshot(initial_project.document(), sample_rate)
+            prepare_snapshot_with_block(initial_project.document(), sample_rate, block_frames)
                 .map_err(LiveStartError::Schedule)?,
         );
         validate_reload_snapshot(Arc::clone(&initial_snapshot), boundary.clone())?;
@@ -185,15 +186,15 @@ impl LiveSession {
         let worker = thread::Builder::new()
             .name("mcore-live-compiler".to_owned())
             .spawn(move || {
-                run_worker(
-                    watcher,
+                let context = WorkerContext {
                     sample_rate,
-                    worker_boundary,
+                    block_frames,
+                    boundary: worker_boundary,
                     poll_interval,
-                    worker_stop,
-                    publisher,
-                    event_sender,
-                );
+                    stop: worker_stop,
+                    events: event_sender,
+                };
+                run_worker(watcher, publisher, context);
             })
             .map_err(LiveStartError::Worker)?;
 
@@ -258,15 +259,24 @@ struct QueuedReload {
     note_count: usize,
 }
 
-fn run_worker(
-    mut watcher: ProjectWatcher,
+struct WorkerContext {
     sample_rate: SampleRate,
+    block_frames: usize,
     boundary: ReloadBoundary,
     poll_interval: Duration,
     stop: StopToken,
-    mut publisher: ReloadPublisher,
     events: Sender<LiveEvent>,
-) {
+}
+
+fn run_worker(mut watcher: ProjectWatcher, mut publisher: ReloadPublisher, context: WorkerContext) {
+    let WorkerContext {
+        sample_rate,
+        block_frames,
+        boundary,
+        poll_interval,
+        stop,
+        events,
+    } = context;
     let mut generation = 0u64;
     let mut queued: Option<QueuedReload> = None;
 
@@ -280,7 +290,11 @@ fn run_worker(
                 let _ = events.send(LiveEvent::SourceRejected { diagnostics });
             }
             ProjectWatchEvent::Reloaded => {
-                match prepare_snapshot(watcher.last_good().document(), sample_rate) {
+                match prepare_snapshot_with_block(
+                    watcher.last_good().document(),
+                    sample_rate,
+                    block_frames,
+                ) {
                     Ok(snapshot) => {
                         generation = generation.saturating_add(1).max(1);
                         match PreparedReload::new(generation, Arc::new(snapshot), boundary.clone())
@@ -542,6 +556,7 @@ track lead(clock: main, tuning: edo12, instrument: sine) -> master {{
         let mut session = LiveSession::start(
             fixture.root(),
             SampleRate::new(1_000).expect("sample rate"),
+            64,
             ReloadPolicy::NextBlock,
             Duration::from_millis(5),
             stop.clone(),
@@ -587,6 +602,7 @@ track lead(clock: main, tuning: edo12, instrument: sine) -> master {{
         let mut session = LiveSession::start(
             fixture.root(),
             SampleRate::new(1_000).expect("sample rate"),
+            64,
             ReloadPolicy::NextBlock,
             Duration::from_millis(5),
             stop.clone(),
