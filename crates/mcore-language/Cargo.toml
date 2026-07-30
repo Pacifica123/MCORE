@@ -1,0 +1,14 @@
+[package]
+name = "mcore-language"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Concrete syntax tree, parser, and compiler for the MCORE music language"
+publish = false
+
+[dependencies]
+mcore-domain = { path = "../mcore-domain" }
+
+[lints]
+workspace = true

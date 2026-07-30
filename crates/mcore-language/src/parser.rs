@@ -1,0 +1,850 @@
+use crate::lexer::lex;
+use crate::{
+    ClockDeclaration, ClockDefinition, Declaration, Diagnostic, Expression, InstrumentDeclaration,
+    InstrumentKindSyntax, Name, RationalLiteral, SyntaxToken, SyntaxTokenKind, SyntaxTree,
+    TextSpan, TrackDeclaration, TrackStatement, Transform, TuningDeclaration,
+};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ParseOutput {
+    pub syntax: SyntaxTree,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl ParseOutput {
+    pub fn is_valid(&self) -> bool {
+        self.diagnostics.is_empty()
+    }
+}
+
+pub fn parse(path: impl Into<String>, source: impl Into<String>) -> ParseOutput {
+    let path = path.into();
+    let source = source.into();
+    let (tokens, diagnostics) = lex(&path, &source);
+    let (declarations, diagnostics) = {
+        let mut parser = Parser {
+            path: &path,
+            source: &source,
+            tokens: &tokens,
+            cursor: 0,
+            diagnostics,
+        };
+        let declarations = parser.parse_document();
+        (declarations, parser.diagnostics)
+    };
+
+    ParseOutput {
+        syntax: SyntaxTree::new(path, source, tokens, declarations),
+        diagnostics,
+    }
+}
+
+struct Parser<'a> {
+    path: &'a str,
+    source: &'a str,
+    tokens: &'a [SyntaxToken],
+    cursor: usize,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl Parser<'_> {
+    fn parse_document(&mut self) -> Vec<Declaration> {
+        let mut declarations = Vec::new();
+        while !self.at(SyntaxTokenKind::EndOfFile) {
+            let before = self.cursor;
+            let declaration = if self.at_keyword("tuning") {
+                self.parse_tuning().map(Declaration::Tuning)
+            } else if self.at_keyword("clock") {
+                self.parse_clock().map(Declaration::Clock)
+            } else if self.at_keyword("instrument") {
+                self.parse_instrument().map(Declaration::Instrument)
+            } else if self.at_keyword("track") {
+                self.parse_track().map(Declaration::Track)
+            } else {
+                self.error_current(
+                    "MCL100",
+                    "expected a top-level declaration: tuning, clock, instrument, or track",
+                );
+                self.recover_top_level();
+                None
+            };
+
+            if let Some(declaration) = declaration {
+                declarations.push(declaration);
+            }
+            if self.cursor == before {
+                self.bump();
+            }
+        }
+        declarations
+    }
+
+    fn parse_tuning(&mut self) -> Option<TuningDeclaration> {
+        let start = self.expect_keyword("tuning")?.span;
+        let name = self.expect_name("expected tuning name")?;
+        self.expect(SyntaxTokenKind::Equals, "expected '=' after tuning name")?;
+        self.expect_keyword("edo")?;
+        self.expect(SyntaxTokenKind::LeftParenthesis, "expected '(' after edo")?;
+        let divisions_token = self.expect(
+            SyntaxTokenKind::Integer,
+            "expected the equal-division step count",
+        )?;
+        let divisions = self.parse_u16_token(
+            &divisions_token,
+            "MCL101",
+            "equal-division step count must fit 1..65535",
+        )?;
+        if divisions == 0 {
+            self.error(
+                divisions_token.span,
+                "MCL101",
+                "equal-division step count must be positive",
+            );
+        }
+        self.expect(
+            SyntaxTokenKind::Comma,
+            "expected ',' after equal-division step count",
+        )?;
+        self.expect_keyword("period")?;
+        self.expect(SyntaxTokenKind::Colon, "expected ':' after period field")?;
+        let period = self.parse_rational()?;
+        self.expect(SyntaxTokenKind::Comma, "expected ',' after tuning period")?;
+        self.expect_keyword("reference")?;
+        self.expect(SyntaxTokenKind::Colon, "expected ':' after reference field")?;
+        let reference_hz = self.parse_rational()?;
+        self.expect_keyword("Hz")?;
+        let end = self
+            .expect(
+                SyntaxTokenKind::RightParenthesis,
+                "expected ')' after tuning declaration",
+            )?
+            .span;
+
+        Some(TuningDeclaration {
+            name,
+            divisions,
+            period,
+            reference_hz,
+            span: start.cover(end),
+        })
+    }
+
+    fn parse_clock(&mut self) -> Option<ClockDeclaration> {
+        let start = self.expect_keyword("clock")?.span;
+        let name = self.expect_name("expected clock name")?;
+        self.expect(SyntaxTokenKind::Equals, "expected '=' after clock name")?;
+
+        let definition = if self.at_keyword("tempo") {
+            self.expect_keyword("tempo")?;
+            self.expect(SyntaxTokenKind::LeftParenthesis, "expected '(' after tempo")?;
+            let tempo_bpm = self.parse_rational()?;
+            self.expect_keyword("bpm")?;
+            self.expect(
+                SyntaxTokenKind::RightParenthesis,
+                "expected ')' after tempo",
+            )?;
+            self.expect(
+                SyntaxTokenKind::Star,
+                "expected '*' between tempo and meter",
+            )?;
+            self.expect_keyword("meter")?;
+            self.expect(SyntaxTokenKind::LeftParenthesis, "expected '(' after meter")?;
+            let beats_token =
+                self.expect(SyntaxTokenKind::Integer, "expected beats per bar in meter")?;
+            let beats_per_bar =
+                self.parse_u16_token(&beats_token, "MCL101", "beats per bar must fit 1..65535")?;
+            self.expect(SyntaxTokenKind::Slash, "expected '/' in meter")?;
+            let unit_token =
+                self.expect(SyntaxTokenKind::Integer, "expected beat unit in meter")?;
+            let beat_unit =
+                self.parse_u16_token(&unit_token, "MCL101", "beat unit must fit 1..65535")?;
+            self.expect(
+                SyntaxTokenKind::RightParenthesis,
+                "expected ')' after meter",
+            )?;
+            ClockDefinition::Root {
+                tempo_bpm,
+                beats_per_bar,
+                beat_unit,
+            }
+        } else {
+            let parent = self.expect_name("expected parent clock or tempo(...)")?;
+            self.expect(
+                SyntaxTokenKind::Dot,
+                "expected '.rate(...)' after parent clock",
+            )?;
+            self.expect_keyword("rate")?;
+            self.expect(SyntaxTokenKind::LeftParenthesis, "expected '(' after rate")?;
+            let rate = self.parse_rational()?;
+            self.expect(SyntaxTokenKind::RightParenthesis, "expected ')' after rate")?;
+            let phase = if self.at(SyntaxTokenKind::Dot) {
+                self.bump();
+                self.expect_keyword("phase")?;
+                self.expect(SyntaxTokenKind::LeftParenthesis, "expected '(' after phase")?;
+                let phase = self.parse_rational()?;
+                self.expect(
+                    SyntaxTokenKind::RightParenthesis,
+                    "expected ')' after phase",
+                )?;
+                Some(phase)
+            } else {
+                None
+            };
+            ClockDefinition::Derived {
+                parent,
+                rate,
+                phase,
+            }
+        };
+
+        let end = self.previous_significant_span().unwrap_or(name.span);
+        Some(ClockDeclaration {
+            name,
+            definition,
+            span: start.cover(end),
+        })
+    }
+
+    fn parse_instrument(&mut self) -> Option<InstrumentDeclaration> {
+        let start = self.expect_keyword("instrument")?.span;
+        let name = self.expect_name("expected instrument name")?;
+        self.expect(
+            SyntaxTokenKind::Equals,
+            "expected '=' after instrument name",
+        )?;
+        self.expect_keyword("builtin")?;
+        self.expect(SyntaxTokenKind::Dot, "expected '.' after builtin namespace")?;
+        self.expect_keyword("sine")?;
+        self.expect(
+            SyntaxTokenKind::LeftParenthesis,
+            "expected '(' after builtin.sine",
+        )?;
+        let end = self
+            .expect(
+                SyntaxTokenKind::RightParenthesis,
+                "v0 builtin.sine takes no parameters",
+            )?
+            .span;
+
+        Some(InstrumentDeclaration {
+            name,
+            kind: InstrumentKindSyntax::BuiltinSine,
+            span: start.cover(end),
+        })
+    }
+
+    fn parse_track(&mut self) -> Option<TrackDeclaration> {
+        let start = self.expect_keyword("track")?.span;
+        let name = self.expect_name("expected track name")?;
+        self.expect(
+            SyntaxTokenKind::LeftParenthesis,
+            "expected '(' after track name",
+        )?;
+
+        let mut clock = None;
+        let mut tuning = None;
+        let mut instrument = None;
+        while !self.at(SyntaxTokenKind::RightParenthesis) && !self.at(SyntaxTokenKind::EndOfFile) {
+            let Some(field) = self.expect_name("expected track field name") else {
+                self.recover_until(&[SyntaxTokenKind::Comma, SyntaxTokenKind::RightParenthesis]);
+                if self.at(SyntaxTokenKind::Comma) {
+                    self.bump();
+                }
+                continue;
+            };
+            self.expect(
+                SyntaxTokenKind::Colon,
+                "expected ':' after track field name",
+            );
+            let value = self.expect_name("expected referenced declaration name");
+            match (field.text.as_str(), value) {
+                ("clock", Some(value)) => {
+                    self.set_track_field(&mut clock, field.span, value, "clock")
+                }
+                ("tuning", Some(value)) => {
+                    self.set_track_field(&mut tuning, field.span, value, "tuning")
+                }
+                ("instrument", Some(value)) => {
+                    self.set_track_field(&mut instrument, field.span, value, "instrument")
+                }
+                (unknown, _) => self.error(
+                    field.span,
+                    "MCL103",
+                    format!(
+                        "unknown track field {unknown:?}; expected clock, tuning, or instrument"
+                    ),
+                ),
+            }
+
+            if self.at(SyntaxTokenKind::Comma) {
+                self.bump();
+            } else if !self.at(SyntaxTokenKind::RightParenthesis) {
+                self.error_current("MCL100", "expected ',' between track fields");
+                self.recover_until(&[SyntaxTokenKind::Comma, SyntaxTokenKind::RightParenthesis]);
+                if self.at(SyntaxTokenKind::Comma) {
+                    self.bump();
+                }
+            }
+        }
+        self.expect(
+            SyntaxTokenKind::RightParenthesis,
+            "expected ')' after track fields",
+        )?;
+        self.expect(SyntaxTokenKind::Arrow, "expected '->' before track output")?;
+        let output = self.expect_name("expected output bus name")?;
+        self.expect(SyntaxTokenKind::LeftBrace, "expected '{' before track body")?;
+
+        let mut statements = Vec::new();
+        while !self.at(SyntaxTokenKind::RightBrace) && !self.at(SyntaxTokenKind::EndOfFile) {
+            let before = self.cursor;
+            if self.at_keyword("let") {
+                if let Some(statement) = self.parse_let_statement() {
+                    statements.push(statement);
+                }
+            } else if self.at_keyword("play") {
+                if let Some(statement) = self.parse_play_statement() {
+                    statements.push(statement);
+                }
+            } else {
+                self.error_current("MCL100", "expected 'let' or 'play' inside track body");
+                self.recover_track_statement();
+            }
+            if self.cursor == before {
+                self.bump();
+            }
+        }
+        let end = self
+            .expect(SyntaxTokenKind::RightBrace, "expected '}' after track body")?
+            .span;
+
+        if clock.is_none() {
+            self.error(
+                name.span,
+                "MCL104",
+                "track is missing required field 'clock'",
+            );
+        }
+        if tuning.is_none() {
+            self.error(
+                name.span,
+                "MCL104",
+                "track is missing required field 'tuning'",
+            );
+        }
+        if instrument.is_none() {
+            self.error(
+                name.span,
+                "MCL104",
+                "track is missing required field 'instrument'",
+            );
+        }
+
+        Some(TrackDeclaration {
+            name,
+            clock,
+            tuning,
+            instrument,
+            output,
+            statements,
+            span: start.cover(end),
+        })
+    }
+
+    fn parse_let_statement(&mut self) -> Option<TrackStatement> {
+        let start = self.expect_keyword("let")?.span;
+        let name = self.expect_name("expected local pattern name")?;
+        self.expect(
+            SyntaxTokenKind::Equals,
+            "expected '=' after local pattern name",
+        )?;
+        let expression = self.parse_expression()?;
+        let span = start.cover(expression.span());
+        Some(TrackStatement::Let {
+            name,
+            expression,
+            span,
+        })
+    }
+
+    fn parse_play_statement(&mut self) -> Option<TrackStatement> {
+        let start = self.expect_keyword("play")?.span;
+        let expression = self.parse_expression()?;
+        let span = start.cover(expression.span());
+        Some(TrackStatement::Play { expression, span })
+    }
+
+    fn parse_expression(&mut self) -> Option<Expression> {
+        let source = self.parse_primary_expression()?;
+        let start = source.span();
+        let mut transforms = Vec::new();
+        let mut end = start;
+
+        while self.at(SyntaxTokenKind::Dot) {
+            let dot = self.bump();
+            let Some(method) = self.expect_name("expected transform name after '.'") else {
+                return Some(Expression::Invalid { span: dot.span });
+            };
+            self.expect(
+                SyntaxTokenKind::LeftParenthesis,
+                "expected '(' after transform name",
+            )?;
+            match method.text.as_str() {
+                "repeat" => {
+                    let count_token =
+                        self.expect(SyntaxTokenKind::Integer, "expected integer repeat count")?;
+                    let count = self.parse_u32_token(
+                        &count_token,
+                        "MCL101",
+                        "repeat count must fit 1..4294967295",
+                    )?;
+                    if count == 0 {
+                        self.error(count_token.span, "MCL101", "repeat count must be positive");
+                    }
+                    let closing = self.expect(
+                        SyntaxTokenKind::RightParenthesis,
+                        "expected ')' after repeat count",
+                    )?;
+                    end = closing.span;
+                    transforms.push(Transform::Repeat {
+                        count,
+                        span: method.span.cover(closing.span),
+                    });
+                }
+                "stretch" => {
+                    let factor = self.parse_rational()?;
+                    let closing = self.expect(
+                        SyntaxTokenKind::RightParenthesis,
+                        "expected ')' after stretch factor",
+                    )?;
+                    end = closing.span;
+                    transforms.push(Transform::Stretch {
+                        factor,
+                        span: method.span.cover(closing.span),
+                    });
+                }
+                unknown => {
+                    self.error(
+                        method.span,
+                        "MCL103",
+                        format!("unknown transform {unknown:?}; v0 supports repeat and stretch"),
+                    );
+                    self.recover_until(&[SyntaxTokenKind::RightParenthesis]);
+                    if self.at(SyntaxTokenKind::RightParenthesis) {
+                        end = self.bump().span;
+                    }
+                }
+            }
+        }
+
+        if transforms.is_empty() {
+            Some(source)
+        } else {
+            Some(Expression::Transformed {
+                source: Box::new(source),
+                transforms,
+                span: start.cover(end),
+            })
+        }
+    }
+
+    fn parse_primary_expression(&mut self) -> Option<Expression> {
+        if self.at(SyntaxTokenKind::LeftParenthesis) {
+            self.bump();
+            let expression = self.parse_expression();
+            self.expect(
+                SyntaxTokenKind::RightParenthesis,
+                "expected ')' after grouped expression",
+            );
+            return expression;
+        }
+
+        let name = self.expect_name("expected pattern expression")?;
+        match name.text.as_str() {
+            "note" => self.parse_note(name.span),
+            "rest" => self.parse_rest(name.span),
+            "seq" => self.parse_sequence(name.span),
+            _ => Some(Expression::Reference(name)),
+        }
+    }
+
+    fn parse_note(&mut self, start: TextSpan) -> Option<Expression> {
+        self.expect(SyntaxTokenKind::LeftParenthesis, "expected '(' after note")?;
+        let (degree, degree_span) = self.parse_signed_integer()?;
+        let mut duration = None;
+        let mut velocity = None;
+        let mut pan = None;
+
+        if self.at(SyntaxTokenKind::Comma) {
+            self.bump();
+        }
+        while !self.at(SyntaxTokenKind::RightParenthesis) && !self.at(SyntaxTokenKind::EndOfFile) {
+            let field = self.expect_name("expected note field name")?;
+            self.expect(SyntaxTokenKind::Colon, "expected ':' after note field name")?;
+            let value = self.parse_rational()?;
+            match field.text.as_str() {
+                "duration" => self.set_literal_field(&mut duration, field.span, value, "duration"),
+                "velocity" => self.set_literal_field(&mut velocity, field.span, value, "velocity"),
+                "pan" => self.set_literal_field(&mut pan, field.span, value, "pan"),
+                unknown => self.error(
+                    field.span,
+                    "MCL103",
+                    format!("unknown note field {unknown:?}; expected duration, velocity, or pan"),
+                ),
+            }
+            if self.at(SyntaxTokenKind::Comma) {
+                self.bump();
+            } else if !self.at(SyntaxTokenKind::RightParenthesis) {
+                self.error_current("MCL100", "expected ',' between note fields");
+                break;
+            }
+        }
+        let closing = self.expect(SyntaxTokenKind::RightParenthesis, "expected ')' after note")?;
+        let duration = duration.unwrap_or_else(|| {
+            self.error(
+                degree_span,
+                "MCL104",
+                "note is missing required field 'duration'",
+            );
+            RationalLiteral {
+                numerator: 1,
+                denominator: 1,
+                span: degree_span,
+            }
+        });
+
+        Some(Expression::Note {
+            degree,
+            duration,
+            velocity,
+            pan,
+            span: start.cover(closing.span),
+        })
+    }
+
+    fn parse_rest(&mut self, start: TextSpan) -> Option<Expression> {
+        self.expect(SyntaxTokenKind::LeftParenthesis, "expected '(' after rest")?;
+        let field = self.expect_name("expected rest field 'duration'")?;
+        if field.text != "duration" {
+            self.error(
+                field.span,
+                "MCL103",
+                "rest accepts only the 'duration' field",
+            );
+        }
+        self.expect(SyntaxTokenKind::Colon, "expected ':' after rest duration")?;
+        let duration = self.parse_rational()?;
+        if self.at(SyntaxTokenKind::Comma) {
+            self.bump();
+        }
+        let closing = self.expect(SyntaxTokenKind::RightParenthesis, "expected ')' after rest")?;
+
+        Some(Expression::Rest {
+            duration,
+            span: start.cover(closing.span),
+        })
+    }
+
+    fn parse_sequence(&mut self, start: TextSpan) -> Option<Expression> {
+        self.expect(SyntaxTokenKind::LeftParenthesis, "expected '(' after seq")?;
+        let mut items = Vec::new();
+        while !self.at(SyntaxTokenKind::RightParenthesis) && !self.at(SyntaxTokenKind::EndOfFile) {
+            let before = self.cursor;
+            if let Some(item) = self.parse_expression() {
+                items.push(item);
+            }
+            if self.at(SyntaxTokenKind::Comma) {
+                self.bump();
+            } else if !self.at(SyntaxTokenKind::RightParenthesis) {
+                self.error_current("MCL100", "expected ',' between seq items");
+                if self.cursor == before {
+                    self.bump();
+                }
+            }
+        }
+        let closing = self.expect(SyntaxTokenKind::RightParenthesis, "expected ')' after seq")?;
+        Some(Expression::Sequence {
+            items,
+            span: start.cover(closing.span),
+        })
+    }
+
+    fn parse_rational(&mut self) -> Option<RationalLiteral> {
+        let (numerator, start_span) = self.parse_signed_integer()?;
+        let mut denominator = 1;
+        let mut end = start_span;
+        if self.at(SyntaxTokenKind::Slash) {
+            self.bump();
+            let denominator_token =
+                self.expect(SyntaxTokenKind::Integer, "expected denominator after '/'")?;
+            denominator = match denominator_token.text.parse::<u64>() {
+                Ok(0) => {
+                    self.error(
+                        denominator_token.span,
+                        "MCL101",
+                        "rational denominator must not be zero",
+                    );
+                    1
+                }
+                Ok(value) => value,
+                Err(_) => {
+                    self.error(
+                        denominator_token.span,
+                        "MCL101",
+                        "rational denominator is too large",
+                    );
+                    1
+                }
+            };
+            end = denominator_token.span;
+        }
+        Some(RationalLiteral {
+            numerator,
+            denominator,
+            span: start_span.cover(end),
+        })
+    }
+
+    fn parse_signed_integer(&mut self) -> Option<(i64, TextSpan)> {
+        let minus = if self.at(SyntaxTokenKind::Minus) {
+            Some(self.bump())
+        } else {
+            None
+        };
+        let token = self.expect(SyntaxTokenKind::Integer, "expected integer")?;
+        let text = if minus.is_some() {
+            format!("-{}", token.text)
+        } else {
+            token.text.clone()
+        };
+        let span = minus
+            .as_ref()
+            .map_or(token.span, |minus| minus.span.cover(token.span));
+        match text.parse::<i64>() {
+            Ok(value) => Some((value, span)),
+            Err(_) => {
+                self.error(span, "MCL101", "integer is outside the signed 64-bit range");
+                None
+            }
+        }
+    }
+
+    fn set_track_field(
+        &mut self,
+        slot: &mut Option<Name>,
+        field_span: TextSpan,
+        value: Name,
+        field_name: &str,
+    ) {
+        if slot.is_some() {
+            self.error(
+                field_span,
+                "MCL102",
+                format!("duplicate track field {field_name:?}"),
+            );
+        } else {
+            *slot = Some(value);
+        }
+    }
+
+    fn set_literal_field(
+        &mut self,
+        slot: &mut Option<RationalLiteral>,
+        field_span: TextSpan,
+        value: RationalLiteral,
+        field_name: &str,
+    ) {
+        if slot.is_some() {
+            self.error(
+                field_span,
+                "MCL102",
+                format!("duplicate field {field_name:?}"),
+            );
+        } else {
+            *slot = Some(value);
+        }
+    }
+
+    fn parse_u16_token(
+        &mut self,
+        token: &SyntaxToken,
+        code: &'static str,
+        message: &str,
+    ) -> Option<u16> {
+        match token.text.parse() {
+            Ok(value) => Some(value),
+            Err(_) => {
+                self.error(token.span, code, message);
+                None
+            }
+        }
+    }
+
+    fn parse_u32_token(
+        &mut self,
+        token: &SyntaxToken,
+        code: &'static str,
+        message: &str,
+    ) -> Option<u32> {
+        match token.text.parse() {
+            Ok(value) => Some(value),
+            Err(_) => {
+                self.error(token.span, code, message);
+                None
+            }
+        }
+    }
+
+    fn expect_name(&mut self, message: &str) -> Option<Name> {
+        self.expect(SyntaxTokenKind::Identifier, message)
+            .map(|token| Name {
+                text: token.text,
+                span: token.span,
+            })
+    }
+
+    fn expect_keyword(&mut self, keyword: &str) -> Option<SyntaxToken> {
+        if self.at_keyword(keyword) {
+            Some(self.bump())
+        } else {
+            self.error_current("MCL100", format!("expected {keyword:?}"));
+            None
+        }
+    }
+
+    fn expect(&mut self, kind: SyntaxTokenKind, message: &str) -> Option<SyntaxToken> {
+        if self.at(kind) {
+            Some(self.bump())
+        } else {
+            self.error_current("MCL100", message);
+            None
+        }
+    }
+
+    fn at_keyword(&self, keyword: &str) -> bool {
+        let token = self.current();
+        token.kind == SyntaxTokenKind::Identifier && token.text == keyword
+    }
+
+    fn at(&self, kind: SyntaxTokenKind) -> bool {
+        self.current().kind == kind
+    }
+
+    fn current(&self) -> &SyntaxToken {
+        &self.tokens[self.significant_index()]
+    }
+
+    fn significant_index(&self) -> usize {
+        let mut index = self.cursor.min(self.tokens.len().saturating_sub(1));
+        while self.tokens[index].kind.is_trivia() {
+            index += 1;
+        }
+        index
+    }
+
+    fn bump(&mut self) -> SyntaxToken {
+        let index = self.significant_index();
+        let token = self.tokens[index].clone();
+        self.cursor = (index + 1).min(self.tokens.len());
+        token
+    }
+
+    fn previous_significant_span(&self) -> Option<TextSpan> {
+        self.tokens[..self.cursor.min(self.tokens.len())]
+            .iter()
+            .rev()
+            .find(|token| !token.kind.is_trivia())
+            .map(|token| token.span)
+    }
+
+    fn error_current(&mut self, code: &'static str, message: impl Into<String>) {
+        self.error(self.current().span, code, message);
+    }
+
+    fn error(&mut self, span: TextSpan, code: &'static str, message: impl Into<String>) {
+        self.diagnostics.push(Diagnostic::error(
+            self.path,
+            self.source,
+            span,
+            code,
+            message,
+        ));
+    }
+
+    fn recover_top_level(&mut self) {
+        while !self.at(SyntaxTokenKind::EndOfFile) {
+            if self.at_keyword("tuning")
+                || self.at_keyword("clock")
+                || self.at_keyword("instrument")
+                || self.at_keyword("track")
+            {
+                break;
+            }
+            self.bump();
+        }
+    }
+
+    fn recover_track_statement(&mut self) {
+        while !self.at(SyntaxTokenKind::EndOfFile)
+            && !self.at(SyntaxTokenKind::RightBrace)
+            && !self.at_keyword("let")
+            && !self.at_keyword("play")
+        {
+            self.bump();
+        }
+    }
+
+    fn recover_until(&mut self, kinds: &[SyntaxTokenKind]) {
+        while !self.at(SyntaxTokenKind::EndOfFile) && !kinds.iter().any(|kind| self.at(*kind)) {
+            self.bump();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse;
+    use crate::{Declaration, SyntaxTokenKind};
+
+    const SCORE: &str = r#"// retained
+tuning nineteen = edo(19, period: 2/1, reference: 440 Hz)
+clock main = tempo(120 bpm) * meter(7/8)
+clock five = main.rate(5/7).phase(1/3)
+instrument pulse = builtin.sine()
+track glass(clock: five, tuning: nineteen, instrument: pulse) -> master {
+    let cell = seq(
+        note(0, duration: 1/5),
+        rest(duration: 1/5),
+    )
+    play cell.repeat(7).stretch(5/4)
+}
+"#;
+
+    #[test]
+    fn complete_v0_score_parses_and_round_trips() {
+        let output = parse("score/main.mcore", SCORE);
+
+        assert!(output.diagnostics.is_empty(), "{:#?}", output.diagnostics);
+        assert_eq!(output.syntax.declarations().len(), 5);
+        assert_eq!(output.syntax.reconstructed_source(), SCORE);
+        assert_eq!(output.syntax.comments().count(), 1);
+        assert!(output.syntax.tokens().iter().any(|token| {
+            token.kind == SyntaxTokenKind::LineComment && token.text == "// retained"
+        }));
+        assert!(matches!(
+            output.syntax.declarations().last(),
+            Some(Declaration::Track(_))
+        ));
+    }
+
+    #[test]
+    fn syntax_error_has_exact_source_location() {
+        let source = "clock main = tempo(120 bpm) * meter(7/)\n";
+        let output = parse("broken.mcore", source);
+
+        assert!(!output.diagnostics.is_empty());
+        let diagnostic = &output.diagnostics[0];
+        assert_eq!(diagnostic.range.path, "broken.mcore");
+        assert_eq!(diagnostic.range.start.line, 1);
+        assert!(diagnostic.range.start.column > 1);
+    }
+}

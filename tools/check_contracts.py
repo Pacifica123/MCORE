@@ -13,6 +13,7 @@ REQUIRED_FILES = (
     "Cargo.lock",
     "README.md",
     "docs/architecture.md",
+    "docs/language-v0.md",
     "docs/product-contract.md",
     "docs/project-format-v0.md",
     "docs/realtime-safety.md",
@@ -65,9 +66,29 @@ def check_example_manifest() -> None:
 
 def check_workspace_members() -> None:
     workspace = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
-    for member in ("crates/mcore-domain", "crates/mcore-cli"):
+    for member in (
+        "crates/mcore-domain",
+        "crates/mcore-language",
+        "crates/mcore-project",
+        "crates/mcore-cli",
+    ):
         if f'"{member}"' not in workspace:
             fail(f"workspace does not include {member}")
+
+
+def check_executable_language_example() -> None:
+    score = (ROOT / "examples/first-pulse/score/main.mcore").read_text(
+        encoding="utf-8"
+    )
+    required_fragments = (
+        "tuning nineteen = edo(19",
+        "clock five = main.rate(5/7)",
+        "instrument pulse = builtin.sine()",
+        "play cell.repeat(7).stretch(5/4)",
+    )
+    missing = [fragment for fragment in required_fragments if fragment not in score]
+    if missing:
+        fail("language example lacks: " + ", ".join(missing))
 
 
 def main() -> None:
@@ -75,9 +96,9 @@ def main() -> None:
     check_text_files()
     check_example_manifest()
     check_workspace_members()
+    check_executable_language_example()
     print("[contract-check] OK")
 
 
 if __name__ == "__main__":
     main()
-

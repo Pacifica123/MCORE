@@ -7,8 +7,24 @@ name = "mcore-cli"
 version = "0.1.0"
 dependencies = [
  "mcore-domain",
+ "mcore-project",
 ]
 
 [[package]]
 name = "mcore-domain"
 version = "0.1.0"
+
+[[package]]
+name = "mcore-language"
+version = "0.1.0"
+dependencies = [
+ "mcore-domain",
+]
+
+[[package]]
+name = "mcore-project"
+version = "0.1.0"
+dependencies = [
+ "mcore-domain",
+ "mcore-language",
+]

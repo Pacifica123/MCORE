@@ -2,6 +2,8 @@
 members = [
     "crates/mcore-cli",
     "crates/mcore-domain",
+    "crates/mcore-language",
+    "crates/mcore-project",
 ]
 resolver = "2"
 
@@ -13,4 +15,3 @@ repository = "https://github.com/Pacifica123/MCORE"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
-

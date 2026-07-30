@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 mcore-domain = { path = "../mcore-domain" }
+mcore-project = { path = "../mcore-project" }
 
 [lints]
 workspace = true
-

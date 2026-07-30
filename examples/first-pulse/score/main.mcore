@@ -1,15 +1,14 @@
-// Language sketch v0. It becomes executable in the music-language-parser patch.
+// Executable language v0 example.
 
 tuning nineteen = edo(19, period: 2/1, reference: 440 Hz)
 
 clock main = tempo(120 bpm) * meter(7/8)
 clock five = main.rate(5/7)
 
-instrument pulse = builtin.sine(
-    gain: -12 dB,
-)
+instrument pulse = builtin.sine()
 
 track glass(clock: five, tuning: nineteen, instrument: pulse) -> master {
+    // One exact beat before the finite transforms below.
     let cell = seq(
         note(0, duration: 1/5),
         note(7, duration: 1/5),
@@ -17,6 +16,5 @@ track glass(clock: five, tuning: nineteen, instrument: pulse) -> master {
         note(18, duration: 2/5),
     )
 
-    play cell.loop()
+    play cell.repeat(7).stretch(5/4)
 }
-

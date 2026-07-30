@@ -1,0 +1,243 @@
+use crate::TextSpan;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SyntaxTokenKind {
+    Identifier,
+    Integer,
+    String,
+    Whitespace,
+    Newline,
+    LineComment,
+    LeftParenthesis,
+    RightParenthesis,
+    LeftBrace,
+    RightBrace,
+    Comma,
+    Colon,
+    Equals,
+    Slash,
+    Star,
+    Arrow,
+    Dot,
+    Minus,
+    Unknown,
+    EndOfFile,
+}
+
+impl SyntaxTokenKind {
+    pub const fn is_trivia(self) -> bool {
+        matches!(self, Self::Whitespace | Self::Newline | Self::LineComment)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SyntaxToken {
+    pub kind: SyntaxTokenKind,
+    pub text: String,
+    pub span: TextSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Name {
+    pub text: String,
+    pub span: TextSpan,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RationalLiteral {
+    pub numerator: i64,
+    pub denominator: u64,
+    pub span: TextSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TuningDeclaration {
+    pub name: Name,
+    pub divisions: u16,
+    pub period: RationalLiteral,
+    pub reference_hz: RationalLiteral,
+    pub span: TextSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ClockDefinition {
+    Root {
+        tempo_bpm: RationalLiteral,
+        beats_per_bar: u16,
+        beat_unit: u16,
+    },
+    Derived {
+        parent: Name,
+        rate: RationalLiteral,
+        phase: Option<RationalLiteral>,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClockDeclaration {
+    pub name: Name,
+    pub definition: ClockDefinition,
+    pub span: TextSpan,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InstrumentKindSyntax {
+    BuiltinSine,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InstrumentDeclaration {
+    pub name: Name,
+    pub kind: InstrumentKindSyntax,
+    pub span: TextSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Expression {
+    Note {
+        degree: i64,
+        duration: RationalLiteral,
+        velocity: Option<RationalLiteral>,
+        pan: Option<RationalLiteral>,
+        span: TextSpan,
+    },
+    Rest {
+        duration: RationalLiteral,
+        span: TextSpan,
+    },
+    Sequence {
+        items: Vec<Expression>,
+        span: TextSpan,
+    },
+    Reference(Name),
+    Transformed {
+        source: Box<Expression>,
+        transforms: Vec<Transform>,
+        span: TextSpan,
+    },
+    Invalid {
+        span: TextSpan,
+    },
+}
+
+impl Expression {
+    pub const fn span(&self) -> TextSpan {
+        match self {
+            Self::Note { span, .. }
+            | Self::Rest { span, .. }
+            | Self::Sequence { span, .. }
+            | Self::Transformed { span, .. }
+            | Self::Invalid { span } => *span,
+            Self::Reference(name) => name.span,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Transform {
+    Repeat {
+        count: u32,
+        span: TextSpan,
+    },
+    Stretch {
+        factor: RationalLiteral,
+        span: TextSpan,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TrackStatement {
+    Let {
+        name: Name,
+        expression: Expression,
+        span: TextSpan,
+    },
+    Play {
+        expression: Expression,
+        span: TextSpan,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TrackDeclaration {
+    pub name: Name,
+    pub clock: Option<Name>,
+    pub tuning: Option<Name>,
+    pub instrument: Option<Name>,
+    pub output: Name,
+    pub statements: Vec<TrackStatement>,
+    pub span: TextSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Declaration {
+    Tuning(TuningDeclaration),
+    Clock(ClockDeclaration),
+    Instrument(InstrumentDeclaration),
+    Track(TrackDeclaration),
+}
+
+impl Declaration {
+    pub const fn span(&self) -> TextSpan {
+        match self {
+            Self::Tuning(declaration) => declaration.span,
+            Self::Clock(declaration) => declaration.span,
+            Self::Instrument(declaration) => declaration.span,
+            Self::Track(declaration) => declaration.span,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SyntaxTree {
+    path: String,
+    source: String,
+    tokens: Vec<SyntaxToken>,
+    declarations: Vec<Declaration>,
+}
+
+impl SyntaxTree {
+    pub(crate) fn new(
+        path: String,
+        source: String,
+        tokens: Vec<SyntaxToken>,
+        declarations: Vec<Declaration>,
+    ) -> Self {
+        Self {
+            path,
+            source,
+            tokens,
+            declarations,
+        }
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn tokens(&self) -> &[SyntaxToken] {
+        &self.tokens
+    }
+
+    pub fn declarations(&self) -> &[Declaration] {
+        &self.declarations
+    }
+
+    pub fn reconstructed_source(&self) -> String {
+        self.tokens
+            .iter()
+            .filter(|token| token.kind != SyntaxTokenKind::EndOfFile)
+            .map(|token| token.text.as_str())
+            .collect()
+    }
+
+    pub fn comments(&self) -> impl Iterator<Item = &SyntaxToken> {
+        self.tokens
+            .iter()
+            .filter(|token| token.kind == SyntaxTokenKind::LineComment)
+    }
+}

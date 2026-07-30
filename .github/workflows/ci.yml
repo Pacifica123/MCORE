@@ -25,4 +25,5 @@ jobs:
         run: cargo test --workspace --all-targets
       - name: Repository contracts
         run: python3 tools/check_contracts.py
-
+      - name: Parse normative project
+        run: cargo run --quiet -p mcore-cli -- check examples/first-pulse

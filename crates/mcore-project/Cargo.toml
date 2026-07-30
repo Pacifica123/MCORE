@@ -1,0 +1,15 @@
+[package]
+name = "mcore-project"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Project-folder loading and external-editor watching for MCORE"
+publish = false
+
+[dependencies]
+mcore-domain = { path = "../mcore-domain" }
+mcore-language = { path = "../mcore-language" }
+
+[lints]
+workspace = true

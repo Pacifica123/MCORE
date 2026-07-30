@@ -1,0 +1,22 @@
+//! Parser and document compiler for MCORE's deliberately small v0 language.
+//!
+//! Parsing and compilation belong outside the audio thread. The parser keeps
+//! every source token, including whitespace and comments, so future graphical
+//! editors can make local changes without rewriting a human-authored file.
+
+#![forbid(unsafe_code)]
+
+mod compile;
+mod diagnostic;
+mod lexer;
+mod parser;
+mod syntax;
+
+pub use compile::{CompilationOutput, compile};
+pub use diagnostic::{Diagnostic, DiagnosticSeverity, SourcePosition, SourceRange, TextSpan};
+pub use parser::{ParseOutput, parse};
+pub use syntax::{
+    ClockDeclaration, ClockDefinition, Declaration, Expression, InstrumentDeclaration,
+    InstrumentKindSyntax, Name, RationalLiteral, SyntaxToken, SyntaxTokenKind, SyntaxTree,
+    TrackDeclaration, TrackStatement, Transform, TuningDeclaration,
+};
