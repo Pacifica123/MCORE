@@ -7,12 +7,22 @@ name = "mcore-cli"
 version = "0.1.0"
 dependencies = [
  "mcore-domain",
+ "mcore-engine",
  "mcore-project",
+ "mcore-scheduler",
 ]
 
 [[package]]
 name = "mcore-domain"
 version = "0.1.0"
+
+[[package]]
+name = "mcore-engine"
+version = "0.1.0"
+dependencies = [
+ "mcore-domain",
+ "mcore-scheduler",
+]
 
 [[package]]
 name = "mcore-language"
@@ -27,4 +37,11 @@ version = "0.1.0"
 dependencies = [
  "mcore-domain",
  "mcore-language",
+]
+
+[[package]]
+name = "mcore-scheduler"
+version = "0.1.0"
+dependencies = [
+ "mcore-domain",
 ]

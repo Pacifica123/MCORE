@@ -18,6 +18,7 @@ REQUIRED_FILES = (
     "docs/project-format-v0.md",
     "docs/realtime-safety.md",
     "docs/roadmap.md",
+    "docs/scheduler-and-synth.md",
     "examples/first-pulse/mcore.toml",
     "examples/first-pulse/score/main.mcore",
 )
@@ -68,8 +69,10 @@ def check_workspace_members() -> None:
     workspace = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
     for member in (
         "crates/mcore-domain",
+        "crates/mcore-engine",
         "crates/mcore-language",
         "crates/mcore-project",
+        "crates/mcore-scheduler",
         "crates/mcore-cli",
     ):
         if f'"{member}"' not in workspace:
@@ -82,7 +85,7 @@ def check_executable_language_example() -> None:
     )
     required_fragments = (
         "tuning nineteen = edo(19",
-        "clock five = main.rate(5/7)",
+        "clock five = main.rate(5/7).phase(1/3)",
         "instrument pulse = builtin.sine()",
         "play cell.repeat(7).stretch(5/4)",
     )

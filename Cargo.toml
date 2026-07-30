@@ -2,8 +2,10 @@
 members = [
     "crates/mcore-cli",
     "crates/mcore-domain",
+    "crates/mcore-engine",
     "crates/mcore-language",
     "crates/mcore-project",
+    "crates/mcore-scheduler",
 ]
 resolver = "2"
 

@@ -1,0 +1,17 @@
+[package]
+name = "mcore-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Allocation-stable built-in synthesis engine and headless backend for MCORE"
+publish = false
+
+[dependencies]
+mcore-scheduler = { path = "../mcore-scheduler" }
+
+[dev-dependencies]
+mcore-domain = { path = "../mcore-domain" }
+
+[lints]
+workspace = true

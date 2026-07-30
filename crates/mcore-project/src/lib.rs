@@ -58,7 +58,7 @@ pub fn load_project(root: impl AsRef<Path>) -> Result<LoadedProject, Vec<Diagnos
 
     let manifest_path = root.join("mcore.toml");
     let manifest_source = read_utf8(&manifest_path, MAX_MANIFEST_BYTES, "project manifest")?;
-    let manifest = parse_manifest(&manifest_path.display().to_string(), &manifest_source)?;
+    let manifest = parse_manifest(manifest_path.display().to_string(), &manifest_source)?;
     let entry_path = root.join(manifest.entry());
     validate_entry_is_inside_root(&root, &entry_path)?;
     let score_source = read_utf8(&entry_path, MAX_SCORE_BYTES, "score entry")?;

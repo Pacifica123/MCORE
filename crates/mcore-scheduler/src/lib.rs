@@ -1,0 +1,581 @@
+//! Exact conversion from an MCORE document to an immutable sample schedule.
+//!
+//! Scheduling is an ordinary-thread operation. It validates the document,
+//! resolves clock relations and tuning degrees, and prepares every numeric
+//! value needed by the audio thread. No parser, file access, or audio backend
+//! belongs in this crate.
+
+#![forbid(unsafe_code)]
+
+mod pitch;
+mod time;
+
+use mcore_domain::{
+    BipolarValue, BusId, DocumentError, EventId, InstrumentId, InstrumentKind, ProjectDocument,
+    RationalError, TrackId, UnitValue,
+};
+pub use pitch::PitchResolutionError;
+use pitch::resolve_pitch;
+use std::collections::HashMap;
+use std::error::Error;
+use std::f64::consts::{FRAC_PI_4, TAU};
+use std::fmt;
+use std::num::NonZeroU32;
+use time::ClockTable;
+pub use time::FrameBoundaryError;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct SampleRate(NonZeroU32);
+
+impl SampleRate {
+    pub fn new(frames_per_second: u32) -> Result<Self, SampleRateError> {
+        NonZeroU32::new(frames_per_second)
+            .map(Self)
+            .ok_or(SampleRateError)
+    }
+
+    pub const fn get(self) -> u32 {
+        self.0.get()
+    }
+}
+
+impl fmt::Display for SampleRate {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{} Hz", self.get())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SampleRateError;
+
+impl fmt::Display for SampleRateError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "sample rate must be greater than zero")
+    }
+}
+
+impl Error for SampleRateError {}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScheduledNote {
+    event_id: EventId,
+    track_id: TrackId,
+    instrument_id: InstrumentId,
+    output: BusId,
+    instrument_kind: InstrumentKind,
+    start_frame: i64,
+    end_frame: i64,
+    frequency_hz: f64,
+    phase_step_radians: f64,
+    left_gain: f32,
+    right_gain: f32,
+}
+
+impl ScheduledNote {
+    pub fn event_id(&self) -> &EventId {
+        &self.event_id
+    }
+
+    pub fn track_id(&self) -> &TrackId {
+        &self.track_id
+    }
+
+    pub fn instrument_id(&self) -> &InstrumentId {
+        &self.instrument_id
+    }
+
+    pub fn output(&self) -> &BusId {
+        &self.output
+    }
+
+    pub const fn instrument_kind(&self) -> InstrumentKind {
+        self.instrument_kind
+    }
+
+    pub const fn start_frame(&self) -> i64 {
+        self.start_frame
+    }
+
+    pub const fn end_frame(&self) -> i64 {
+        self.end_frame
+    }
+
+    pub const fn frequency_hz(&self) -> f64 {
+        self.frequency_hz
+    }
+
+    pub const fn phase_step_radians(&self) -> f64 {
+        self.phase_step_radians
+    }
+
+    pub const fn left_gain(&self) -> f32 {
+        self.left_gain
+    }
+
+    pub const fn right_gain(&self) -> f32 {
+        self.right_gain
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExecutionSnapshot {
+    sample_rate: SampleRate,
+    notes: Vec<ScheduledNote>,
+    first_frame: Option<i64>,
+    end_frame: Option<i64>,
+}
+
+impl ExecutionSnapshot {
+    pub const fn sample_rate(&self) -> SampleRate {
+        self.sample_rate
+    }
+
+    pub fn notes(&self) -> &[ScheduledNote] {
+        &self.notes
+    }
+
+    pub const fn first_frame(&self) -> Option<i64> {
+        self.first_frame
+    }
+
+    pub const fn end_frame(&self) -> Option<i64> {
+        self.end_frame
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.notes.is_empty()
+    }
+}
+
+pub fn prepare_snapshot(
+    document: &ProjectDocument,
+    sample_rate: SampleRate,
+) -> Result<ExecutionSnapshot, ScheduleError> {
+    document
+        .validate()
+        .map_err(ScheduleError::InvalidDocument)?;
+
+    let clocks = ClockTable::new(&document.clocks, sample_rate)?;
+    let tunings = document
+        .tunings
+        .iter()
+        .map(|tuning| (tuning.id().as_str(), tuning))
+        .collect::<HashMap<_, _>>();
+    let instruments = document
+        .instruments
+        .iter()
+        .map(|instrument| (instrument.id().as_str(), instrument))
+        .collect::<HashMap<_, _>>();
+
+    let note_count = document.tracks.iter().try_fold(0usize, |count, track| {
+        count
+            .checked_add(track.notes().len())
+            .ok_or(ScheduleError::TooManyEvents)
+    })?;
+    let mut scheduled = Vec::with_capacity(note_count);
+
+    for track in &document.tracks {
+        let instrument = instruments
+            .get(track.instrument().as_str())
+            .copied()
+            .ok_or_else(|| ScheduleError::MissingInstrument(track.instrument().clone()))?;
+
+        for note in track.notes() {
+            let exact_start = clocks.position_in_frames(note.start())?;
+            let exact_duration =
+                clocks.duration_in_frames(note.start().clock(), note.duration())?;
+            let exact_end = exact_start.checked_add(exact_duration).map_err(|source| {
+                ScheduleError::Arithmetic {
+                    context: "adding a note duration to its start",
+                    source,
+                }
+            })?;
+            let start_frame =
+                time::round_frame(exact_start).map_err(|source| ScheduleError::FrameBoundary {
+                    event_id: note.id().clone(),
+                    boundary: "start",
+                    source,
+                })?;
+            let end_frame =
+                time::round_frame(exact_end).map_err(|source| ScheduleError::FrameBoundary {
+                    event_id: note.id().clone(),
+                    boundary: "end",
+                    source,
+                })?;
+            if end_frame <= start_frame {
+                return Err(ScheduleError::DurationBelowOneFrame {
+                    event_id: note.id().clone(),
+                    start_frame,
+                    end_frame,
+                });
+            }
+
+            let frequency_hz =
+                resolve_pitch(note.pitch(), &tunings).map_err(|source| ScheduleError::Pitch {
+                    event_id: note.id().clone(),
+                    source,
+                })?;
+            let nyquist_hz = f64::from(sample_rate.get()) / 2.0;
+            if frequency_hz >= nyquist_hz {
+                return Err(ScheduleError::AtOrAboveNyquist {
+                    event_id: note.id().clone(),
+                    frequency_hz,
+                    nyquist_hz,
+                });
+            }
+
+            let (left_gain, right_gain) = stereo_gains(note.velocity(), note.pan());
+            let phase_step_radians = TAU * frequency_hz / f64::from(sample_rate.get());
+            scheduled.push(ScheduledNote {
+                event_id: note.id().clone(),
+                track_id: track.id().clone(),
+                instrument_id: instrument.id().clone(),
+                output: track.output().clone(),
+                instrument_kind: instrument.kind(),
+                start_frame,
+                end_frame,
+                frequency_hz,
+                phase_step_radians,
+                left_gain,
+                right_gain,
+            });
+        }
+    }
+
+    scheduled.sort_by(|left, right| {
+        left.start_frame
+            .cmp(&right.start_frame)
+            .then_with(|| left.track_id.cmp(&right.track_id))
+            .then_with(|| left.event_id.cmp(&right.event_id))
+    });
+    let first_frame = scheduled.first().map(ScheduledNote::start_frame);
+    let end_frame = scheduled.iter().map(ScheduledNote::end_frame).max();
+
+    Ok(ExecutionSnapshot {
+        sample_rate,
+        notes: scheduled,
+        first_frame,
+        end_frame,
+    })
+}
+
+fn stereo_gains(velocity: UnitValue, pan: BipolarValue) -> (f32, f32) {
+    let amplitude = velocity.get().to_f64();
+    let angle = (pan.get().to_f64() + 1.0) * FRAC_PI_4;
+    (
+        (amplitude * angle.cos()) as f32,
+        (amplitude * angle.sin()) as f32,
+    )
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ScheduleError {
+    InvalidDocument(DocumentError),
+    TooManyEvents,
+    MissingClock(String),
+    MissingInstrument(InstrumentId),
+    Arithmetic {
+        context: &'static str,
+        source: RationalError,
+    },
+    FrameBoundary {
+        event_id: EventId,
+        boundary: &'static str,
+        source: FrameBoundaryError,
+    },
+    DurationBelowOneFrame {
+        event_id: EventId,
+        start_frame: i64,
+        end_frame: i64,
+    },
+    Pitch {
+        event_id: EventId,
+        source: PitchResolutionError,
+    },
+    AtOrAboveNyquist {
+        event_id: EventId,
+        frequency_hz: f64,
+        nyquist_hz: f64,
+    },
+}
+
+impl fmt::Display for ScheduleError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidDocument(error) => write!(formatter, "invalid document: {error}"),
+            Self::TooManyEvents => write!(formatter, "event count exceeds addressable memory"),
+            Self::MissingClock(id) => write!(formatter, "cannot schedule missing clock {id:?}"),
+            Self::MissingInstrument(id) => {
+                write!(formatter, "cannot schedule missing instrument {id}")
+            }
+            Self::Arithmetic { context, source } => {
+                write!(
+                    formatter,
+                    "exact arithmetic failed while {context}: {source}"
+                )
+            }
+            Self::FrameBoundary {
+                event_id,
+                boundary,
+                source,
+            } => write!(
+                formatter,
+                "event {event_id} has an unrepresentable {boundary} frame: {source}"
+            ),
+            Self::DurationBelowOneFrame {
+                event_id,
+                start_frame,
+                end_frame,
+            } => write!(
+                formatter,
+                "event {event_id} becomes shorter than one sample frame ({start_frame}..{end_frame})"
+            ),
+            Self::Pitch { event_id, source } => {
+                write!(
+                    formatter,
+                    "cannot resolve pitch for event {event_id}: {source}"
+                )
+            }
+            Self::AtOrAboveNyquist {
+                event_id,
+                frequency_hz,
+                nyquist_hz,
+            } => write!(
+                formatter,
+                "event {event_id} resolves to {frequency_hz:.6} Hz, at or above the {nyquist_hz:.6} Hz Nyquist limit"
+            ),
+        }
+    }
+}
+
+impl Error for ScheduleError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::InvalidDocument(error) => Some(error),
+            Self::Arithmetic { source, .. } => Some(source),
+            Self::FrameBoundary { source, .. } => Some(source),
+            Self::Pitch { source, .. } => Some(source),
+            Self::TooManyEvents
+            | Self::MissingClock(_)
+            | Self::MissingInstrument(_)
+            | Self::DurationBelowOneFrame { .. }
+            | Self::AtOrAboveNyquist { .. } => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SampleRate, prepare_snapshot};
+    use mcore_domain::{
+        BipolarValue, Bus, BusId, Clock, ClockId, ClockRelation, EventId, Frequency, Instrument,
+        InstrumentId, InstrumentKind, Meter, MusicalDuration, MusicalTime, NoteEvent, Pitch,
+        ProjectDocument, ProjectId, ProjectMetadata, Rational, Tempo, TimeUnit, Track, TrackId,
+        Tuning, TuningId, TuningReference, UnitValue,
+    };
+
+    fn fraction(numerator: i64, denominator: u64) -> Rational {
+        Rational::new(numerator, denominator).expect("test fraction must be valid")
+    }
+
+    fn note(
+        id: &str,
+        clock: &ClockId,
+        start: Rational,
+        duration: Rational,
+        tuning: &TuningId,
+        degree: i64,
+    ) -> NoteEvent {
+        NoteEvent::new(
+            EventId::parse(id).expect("valid event id"),
+            MusicalTime::new(clock.clone(), start, TimeUnit::Beats),
+            MusicalDuration::new(duration, TimeUnit::Beats).expect("positive duration"),
+            Pitch::Degree {
+                tuning: tuning.clone(),
+                degree,
+            },
+            UnitValue::new(Rational::ONE).expect("unit velocity"),
+            BipolarValue::new(Rational::ZERO).expect("center pan"),
+        )
+    }
+
+    fn document_with_notes(
+        child_rate: Rational,
+        child_phase: Rational,
+        tempo: Rational,
+        notes: Vec<NoteEvent>,
+    ) -> ProjectDocument {
+        let root_id = ClockId::parse("clock:root").expect("valid clock id");
+        let child_id = ClockId::parse("clock:child").expect("valid clock id");
+        let meter = Meter::new(7, 8).expect("valid meter");
+        let tempo = Tempo::new(tempo).expect("positive tempo");
+        let relation = ClockRelation::new(root_id.clone(), child_rate, child_phase)
+            .expect("positive child rate");
+        let tuning_id = TuningId::parse("tuning:nineteen").expect("valid tuning id");
+        let tuning = Tuning::equal_division(
+            tuning_id,
+            19,
+            Rational::from_integer(1200),
+            TuningReference::new(0, Frequency::from_hertz(440).expect("positive frequency")),
+        )
+        .expect("valid tuning");
+        let instrument_id = InstrumentId::parse("instrument:sine").expect("valid instrument id");
+        let bus_id = BusId::parse("bus:master").expect("valid bus id");
+
+        ProjectDocument {
+            metadata: ProjectMetadata::new(
+                ProjectId::parse("project:scheduler-test").expect("valid project id"),
+                "Scheduler test",
+                7,
+            ),
+            clocks: vec![
+                Clock::new(root_id, tempo, meter, None),
+                Clock::new(child_id.clone(), tempo, meter, Some(relation)),
+            ],
+            tunings: vec![tuning],
+            instruments: vec![Instrument::new(
+                instrument_id.clone(),
+                InstrumentKind::BuiltinSine,
+            )],
+            buses: vec![Bus::new(bus_id.clone(), None)],
+            tracks: vec![Track::new(
+                TrackId::parse("track:test").expect("valid track id"),
+                child_id,
+                instrument_id,
+                bus_id,
+                notes,
+            )],
+        }
+    }
+
+    #[test]
+    fn five_child_beats_span_exactly_seven_parent_beats() {
+        let child = ClockId::parse("clock:child").expect("valid id");
+        let tuning = TuningId::parse("tuning:nineteen").expect("valid id");
+        let document = document_with_notes(
+            fraction(5, 7),
+            Rational::ZERO,
+            Rational::from_integer(120),
+            vec![note(
+                "event:five",
+                &child,
+                Rational::from_integer(5),
+                fraction(1, 5),
+                &tuning,
+                0,
+            )],
+        );
+
+        let snapshot = prepare_snapshot(
+            &document,
+            SampleRate::new(48_000).expect("valid sample rate"),
+        )
+        .expect("schedule must compile");
+        let event = &snapshot.notes()[0];
+        assert_eq!(event.start_frame(), 168_000);
+        assert_eq!(event.end_frame(), 174_720);
+    }
+
+    #[test]
+    fn one_third_phase_is_measured_in_parent_beats() {
+        let child = ClockId::parse("clock:child").expect("valid id");
+        let tuning = TuningId::parse("tuning:nineteen").expect("valid id");
+        let document = document_with_notes(
+            fraction(5, 7),
+            fraction(1, 3),
+            Rational::from_integer(120),
+            vec![note(
+                "event:phase",
+                &child,
+                Rational::ZERO,
+                fraction(1, 5),
+                &tuning,
+                0,
+            )],
+        );
+
+        let snapshot = prepare_snapshot(
+            &document,
+            SampleRate::new(48_000).expect("valid sample rate"),
+        )
+        .expect("schedule must compile");
+        assert_eq!(snapshot.notes()[0].start_frame(), 8_000);
+    }
+
+    #[test]
+    fn fifth_boundaries_are_rounded_from_exact_positions_not_accumulated() {
+        let child = ClockId::parse("clock:child").expect("valid id");
+        let tuning = TuningId::parse("tuning:nineteen").expect("valid id");
+        let starts = (0..=5)
+            .map(|index| {
+                note(
+                    &format!("event:fifth-{index}"),
+                    &child,
+                    fraction(index, 5),
+                    fraction(1, 100),
+                    &tuning,
+                    0,
+                )
+            })
+            .collect();
+        let document = document_with_notes(
+            Rational::ONE,
+            Rational::ZERO,
+            Rational::from_integer(137),
+            starts,
+        );
+
+        let snapshot = prepare_snapshot(
+            &document,
+            SampleRate::new(44_100).expect("valid sample rate"),
+        )
+        .expect("schedule must compile");
+        let frames = snapshot
+            .notes()
+            .iter()
+            .map(|event| event.start_frame())
+            .collect::<Vec<_>>();
+
+        assert_eq!(frames, vec![0, 3_863, 7_726, 11_588, 15_451, 19_314]);
+        assert_ne!(frames[5], frames[1] * 5);
+    }
+
+    #[test]
+    fn thirds_and_nineteen_edo_retain_their_independent_meaning() {
+        let child = ClockId::parse("clock:child").expect("valid id");
+        let tuning = TuningId::parse("tuning:nineteen").expect("valid id");
+        let document = document_with_notes(
+            Rational::ONE,
+            Rational::ZERO,
+            Rational::from_integer(120),
+            vec![
+                note(
+                    "event:third",
+                    &child,
+                    fraction(1, 3),
+                    fraction(1, 3),
+                    &tuning,
+                    19,
+                ),
+                note(
+                    "event:negative-period",
+                    &child,
+                    fraction(2, 3),
+                    fraction(1, 3),
+                    &tuning,
+                    -19,
+                ),
+            ],
+        );
+
+        let snapshot = prepare_snapshot(
+            &document,
+            SampleRate::new(48_000).expect("valid sample rate"),
+        )
+        .expect("schedule must compile");
+        assert_eq!(snapshot.notes()[0].start_frame(), 8_000);
+        assert_eq!(snapshot.notes()[1].start_frame(), 16_000);
+        assert!((snapshot.notes()[0].frequency_hz() - 880.0).abs() < 1e-9);
+        assert!((snapshot.notes()[1].frequency_hz() - 220.0).abs() < 1e-9);
+    }
+}

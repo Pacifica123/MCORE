@@ -13,7 +13,9 @@ path = "src/main.rs"
 
 [dependencies]
 mcore-domain = { path = "../mcore-domain" }
+mcore-engine = { path = "../mcore-engine" }
 mcore-project = { path = "../mcore-project" }
+mcore-scheduler = { path = "../mcore-scheduler" }
 
 [lints]
 workspace = true
