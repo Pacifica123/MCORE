@@ -109,6 +109,7 @@ define_id!(ClockId);
 define_id!(TuningId);
 define_id!(TrackId);
 define_id!(EventId);
+define_id!(AudioAssetId);
 define_id!(InstrumentId);
 define_id!(BusId);
 define_id!(SendId);

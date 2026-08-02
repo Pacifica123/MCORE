@@ -13,13 +13,13 @@ mod time;
 mod value;
 
 pub use document::{
-    AutomationLane, AutomationPoint, Bus, BusKind, BusSend, Clock, ClockRelation, DocumentError,
-    EXPERIMENTAL_FORMAT_VERSION, Instrument, InstrumentKind, Meter, NoteEvent, ParameterKind,
-    ParameterTarget, ProjectDocument, ProjectMetadata, Track,
+    AudioAsset, AutomationLane, AutomationPoint, Bus, BusKind, BusSend, Clock, ClockRelation,
+    DocumentError, EXPERIMENTAL_FORMAT_VERSION, EventOrigin, Instrument, InstrumentKind, Meter,
+    NoteEvent, ParameterKind, ParameterTarget, ProjectDocument, ProjectMetadata, Track,
 };
 pub use id::{
-    AutomationId, BusId, ClockId, EventId, IdError, InstrumentId, ProjectId, SendId, TrackId,
-    TuningId,
+    AudioAssetId, AutomationId, BusId, ClockId, EventId, IdError, InstrumentId, ProjectId, SendId,
+    TrackId, TuningId,
 };
 pub use pitch::{Frequency, Interval, Pitch, PitchError, Tuning, TuningReference};
 pub use time::{MusicalDuration, MusicalTime, Rational, RationalError, Tempo, TimeError, TimeUnit};

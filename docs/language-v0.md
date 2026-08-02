@@ -7,12 +7,15 @@
 ## Полный пример
 
 ```text
+audio glass_hit = wav("assets/glass-hit.wav")
+
 tuning nineteen = edo(19, period: 2/1, reference: 440 Hz)
 
 clock main = tempo(120 bpm) * meter(7/8)
 clock five = main.rate(5/7).phase(1/3)
 
 instrument pulse = builtin.sine()
+instrument sampled = builtin.sampler(asset: glass_hit)
 
 bus master = master(gain: 3/4, pan: 0)
 bus music = group(output: master, gain: 4/5, pan: 0)
@@ -47,12 +50,15 @@ track glass(clock: five, tuning: nineteen, instrument: pulse) -> glass {
 
 Запись ниже описательная: `name` — ASCII-имя, `integer` — целое `i64`,
 `positive-integer` — положительное целое, `rational` — `integer` либо
-`integer/positive-integer`.
+`integer/positive-integer`, `string` — строка в двойных кавычках с escapes
+`\\`, `\"`, `\n` и `\t`.
 
 ```text
 document        = declaration*
-declaration     = tuning | clock | instrument | bus | send | automation
+declaration     = audio | tuning | clock | instrument | bus | send | automation
                   | track
+
+audio           = "audio" name "=" "wav" "(" string ")"
 
 tuning          = "tuning" name "=" "edo" "(" positive-integer ","
                   "period" ":" rational ","
@@ -64,7 +70,8 @@ root-clock      = "clock" name "=" "tempo" "(" rational "bpm" ")"
 derived-clock   = "clock" name "=" name ".rate" "(" rational ")"
                   [ ".phase" "(" rational ")" ]
 
-instrument      = "instrument" name "=" "builtin.sine" "(" ")"
+instrument      = "instrument" name "=" ( "builtin.sine" "(" ")"
+                  | "builtin.sampler" "(" "asset" ":" name ")" )
 
 bus             = "bus" name "=" bus-kind "(" [ bus-field
                   ("," bus-field)* [","] ] ")"
@@ -88,6 +95,9 @@ track           = "track" name "(" track-field ("," track-field)* [","] ")"
                   "->" name "{" statement* "}"
 track-field     = ("clock" | "tuning" | "instrument") ":" name
 statement       = "let" name "=" expression | "play" expression
+                  | materialized-event
+materialized-event = "event" name "at" rational "from" string
+                  "=" note
 
 expression      = primary transform*
 primary         = name | note | rest | sequence | "(" expression ")"
@@ -107,7 +117,10 @@ transform       = ".repeat" "(" positive-integer ")"
 ## Смысл конструкций
 
 - Объявления получают стабильные namespaced ID: `clock:main`,
-  `tuning:nineteen`, `instrument:pulse`, `track:glass`.
+  `tuning:nineteen`, `asset:glass_hit`, `instrument:pulse`, `track:glass`.
+- `audio name = wav("path")` добавляет project-local WAV в проверяемый каталог.
+- `builtin.sampler(asset: name)` запускает подготовленный one-shot asset. В
+  первой версии degree не меняет скорость sample.
 - `seq` соединяет элементы последовательно.
 - `rest` двигает курсор, но не создаёт событие.
 - Каждый следующий `play` начинается после длительности предыдущего `play`.
@@ -140,14 +153,17 @@ transform       = ".repeat" "(" positive-integer ")"
   `base + Σ(value × depth)`, затем gain ограничивается `0..1`, pan —
   `-1..1`.
 - Путь дорожки после `->` выбирает входную шину её синтезированного сигнала.
+- `event name at position from "event:id" = note(...)` создаёт независимое
+  адресуемое событие с точной позицией и историей происхождения. Оно не двигает
+  последовательный курсор `play`.
 
 Шины, посылы и lanes получают стабильные ID `bus:name`, `send:name` и
-`automation:name`. Локальные ноты получают детерминированные ID вида
-`event:glass.00000`. Они
-устойчивы к изменениям пробелов и комментариев, но считаются временными при
-структурной перестановке выражений. Явные адресуемые ID нот появятся до первой
-автоматизации; текущий формат уже требует явный ID для любой сущности, на
-которую должна ссылаться другая часть проекта.
+`automation:name`. Процедурные ноты получают детерминированные ID вида
+`event:glass.00000`. Они устойчивы к изменениям пробелов и комментариев, но
+считаются временными при структурной перестановке выражений. Явный statement
+`event e00000 ...` получает стабильный ID вида
+`event:glass-materialized-01.e00000` и потому доступен прямому графическому
+редактированию.
 
 ## Ограничения v0
 
@@ -155,7 +171,8 @@ transform       = ".repeat" "(" positive-integer ")"
   `1200/divisions` центами. Обобщённый EDO произвольного ratio-периода нельзя
   подменять округлённым float, поэтому для него потребуется отдельное domain-
   представление.
-- Есть только `builtin.sine()` без параметров.
+- Есть `builtin.sine()` и первый one-shot `builtin.sampler(asset: ...)` без
+  pitch shift, loop points, slicing и envelope.
 - Автоматизируются только параметры шин `gain` и `pan`.
 - В снимке v0 допускается не больше 64 шин, 256 маршрутов, 256 automation
   lanes и суммарно 262144 frames задержки.

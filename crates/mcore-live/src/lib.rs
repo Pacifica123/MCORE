@@ -6,13 +6,14 @@
 
 #![forbid(unsafe_code)]
 
+use mcore_assets::{AssetError, load_and_prepare};
 use mcore_audio::{
     AppliedReload, PreparedReload, ReloadBoundary, ReloadConfigError, ReloadPublisher,
     ReloadReceiver, StopToken, reload_channel,
 };
 use mcore_domain::ClockId;
 use mcore_project::{Diagnostic, LoadedProject, ProjectWatchEvent, ProjectWatcher};
-use mcore_scheduler::{ExecutionSnapshot, SampleRate, ScheduleError, prepare_snapshot_with_block};
+use mcore_scheduler::{ExecutionSnapshot, SampleRate, ScheduleError, prepare_snapshot_with_assets};
 use std::error::Error;
 use std::fmt;
 use std::path::Path;
@@ -173,9 +174,20 @@ impl LiveSession {
         let watcher = ProjectWatcher::new(root).map_err(LiveStartError::Project)?;
         let initial_project = watcher.last_good().clone();
         let boundary = policy.resolve(&initial_project)?;
+        let initial_assets = load_and_prepare(
+            initial_project.root(),
+            initial_project.document(),
+            sample_rate.get(),
+        )
+        .map_err(LiveStartError::Assets)?;
         let initial_snapshot = Arc::new(
-            prepare_snapshot_with_block(initial_project.document(), sample_rate, block_frames)
-                .map_err(LiveStartError::Schedule)?,
+            prepare_snapshot_with_assets(
+                initial_project.document(),
+                sample_rate,
+                block_frames,
+                initial_assets,
+            )
+            .map_err(LiveStartError::Schedule)?,
         );
         validate_reload_snapshot(Arc::clone(&initial_snapshot), boundary.clone())?;
 
@@ -290,11 +302,22 @@ fn run_worker(mut watcher: ProjectWatcher, mut publisher: ReloadPublisher, conte
                 let _ = events.send(LiveEvent::SourceRejected { diagnostics });
             }
             ProjectWatchEvent::Reloaded => {
-                match prepare_snapshot_with_block(
+                let snapshot = load_and_prepare(
+                    watcher.last_good().root(),
                     watcher.last_good().document(),
-                    sample_rate,
-                    block_frames,
-                ) {
+                    sample_rate.get(),
+                )
+                .map_err(|error| error.to_string())
+                .and_then(|assets| {
+                    prepare_snapshot_with_assets(
+                        watcher.last_good().document(),
+                        sample_rate,
+                        block_frames,
+                        assets,
+                    )
+                    .map_err(|error| error.to_string())
+                });
+                match snapshot {
                     Ok(snapshot) => {
                         generation = generation.saturating_add(1).max(1);
                         match PreparedReload::new(generation, Arc::new(snapshot), boundary.clone())
@@ -397,6 +420,7 @@ fn validate_reload_snapshot(
 pub enum LiveStartError {
     ZeroPollInterval,
     Project(Vec<Diagnostic>),
+    Assets(AssetError),
     Schedule(ScheduleError),
     Reload(ReloadConfigError),
     NoClockForBoundary,
@@ -415,6 +439,7 @@ impl fmt::Display for LiveStartError {
                     diagnostics.len()
                 )
             }
+            Self::Assets(error) => write!(formatter, "initial audio assets rejected: {error}"),
             Self::Schedule(error) => write!(formatter, "initial schedule rejected: {error}"),
             Self::Reload(error) => write!(formatter, "invalid live reload configuration: {error}"),
             Self::NoClockForBoundary => {
@@ -434,6 +459,7 @@ impl fmt::Display for LiveStartError {
 impl Error for LiveStartError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
+            Self::Assets(error) => Some(error),
             Self::Schedule(error) => Some(error),
             Self::Reload(error) => Some(error),
             Self::Worker(error) => Some(error),

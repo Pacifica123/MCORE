@@ -1,0 +1,14 @@
+[package]
+name = "mcore-assets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Safe WAV catalog and off-callback sample preparation for MCORE"
+publish = false
+
+[dependencies]
+mcore-domain = { path = "../mcore-domain" }
+
+[lints]
+workspace = true

@@ -1,10 +1,10 @@
 use crate::lexer::lex;
 use crate::{
-    AutomationDeclaration, AutomationPointSyntax, BusDeclaration, BusKindSyntax, ClockDeclaration,
-    ClockDefinition, Declaration, Diagnostic, Expression, InstrumentDeclaration,
-    InstrumentKindSyntax, Name, ParameterKindSyntax, ParameterTargetSyntax, RationalLiteral,
-    SendDeclaration, SyntaxToken, SyntaxTokenKind, SyntaxTree, TextSpan, TrackDeclaration,
-    TrackStatement, Transform, TuningDeclaration,
+    AudioAssetDeclaration, AutomationDeclaration, AutomationPointSyntax, BusDeclaration,
+    BusKindSyntax, ClockDeclaration, ClockDefinition, Declaration, Diagnostic, Expression,
+    InstrumentDeclaration, InstrumentKindSyntax, Name, ParameterKindSyntax, ParameterTargetSyntax,
+    RationalLiteral, SendDeclaration, StringLiteral, SyntaxToken, SyntaxTokenKind, SyntaxTree,
+    TextSpan, TrackDeclaration, TrackStatement, Transform, TuningDeclaration,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -54,7 +54,9 @@ impl Parser<'_> {
         let mut declarations = Vec::new();
         while !self.at(SyntaxTokenKind::EndOfFile) {
             let before = self.cursor;
-            let declaration = if self.at_keyword("tuning") {
+            let declaration = if self.at_keyword("audio") {
+                self.parse_audio_asset().map(Declaration::AudioAsset)
+            } else if self.at_keyword("tuning") {
                 self.parse_tuning().map(Declaration::Tuning)
             } else if self.at_keyword("clock") {
                 self.parse_clock().map(Declaration::Clock)
@@ -71,7 +73,7 @@ impl Parser<'_> {
             } else {
                 self.error_current(
                     "MCL100",
-                    "expected a top-level declaration: tuning, clock, instrument, bus, send, automation, or track",
+                    "expected a top-level declaration: audio, tuning, clock, instrument, bus, send, automation, or track",
                 );
                 self.recover_top_level();
                 None
@@ -85,6 +87,29 @@ impl Parser<'_> {
             }
         }
         declarations
+    }
+
+    fn parse_audio_asset(&mut self) -> Option<AudioAssetDeclaration> {
+        let start = self.expect_keyword("audio")?.span;
+        let name = self.expect_name("expected audio asset name")?;
+        self.expect(
+            SyntaxTokenKind::Equals,
+            "expected '=' after audio asset name",
+        )?;
+        self.expect_keyword("wav")?;
+        self.expect(SyntaxTokenKind::LeftParenthesis, "expected '(' after wav")?;
+        let relative_path = self.parse_string_literal("expected quoted WAV path")?;
+        let end = self
+            .expect(
+                SyntaxTokenKind::RightParenthesis,
+                "expected ')' after WAV path",
+            )?
+            .span;
+        Some(AudioAssetDeclaration {
+            name,
+            relative_path,
+            span: start.cover(end),
+        })
     }
 
     fn parse_tuning(&mut self) -> Option<TuningDeclaration> {
@@ -222,21 +247,45 @@ impl Parser<'_> {
         )?;
         self.expect_keyword("builtin")?;
         self.expect(SyntaxTokenKind::Dot, "expected '.' after builtin namespace")?;
-        self.expect_keyword("sine")?;
+        let kind_name = self.expect_name("expected builtin instrument kind")?;
         self.expect(
             SyntaxTokenKind::LeftParenthesis,
-            "expected '(' after builtin.sine",
+            "expected '(' after builtin instrument kind",
         )?;
+        let kind = match kind_name.text.as_str() {
+            "sine" => InstrumentKindSyntax::BuiltinSine,
+            "sampler" => {
+                let field = self.expect_name("expected sampler field 'asset'")?;
+                if field.text != "asset" {
+                    self.error(
+                        field.span,
+                        "MCL103",
+                        "sampler accepts only the 'asset' field",
+                    );
+                }
+                self.expect(SyntaxTokenKind::Colon, "expected ':' after sampler asset")?;
+                let asset = self.expect_name("expected audio asset name")?;
+                InstrumentKindSyntax::BuiltinSampler { asset }
+            }
+            unknown => {
+                self.error(
+                    kind_name.span,
+                    "MCL103",
+                    format!("unknown builtin instrument {unknown:?}; expected sine or sampler"),
+                );
+                InstrumentKindSyntax::BuiltinSine
+            }
+        };
         let end = self
             .expect(
                 SyntaxTokenKind::RightParenthesis,
-                "v0 builtin.sine takes no parameters",
+                "expected ')' after builtin instrument",
             )?
             .span;
 
         Some(InstrumentDeclaration {
             name,
-            kind: InstrumentKindSyntax::BuiltinSine,
+            kind,
             span: start.cover(end),
         })
     }
@@ -627,8 +676,15 @@ impl Parser<'_> {
                 if let Some(statement) = self.parse_play_statement() {
                     statements.push(statement);
                 }
+            } else if self.at_keyword("event") {
+                if let Some(statement) = self.parse_event_statement() {
+                    statements.push(statement);
+                }
             } else {
-                self.error_current("MCL100", "expected 'let' or 'play' inside track body");
+                self.error_current(
+                    "MCL100",
+                    "expected 'let', 'play', or 'event' inside track body",
+                );
                 self.recover_track_statement();
             }
             if self.cursor == before {
@@ -693,6 +749,28 @@ impl Parser<'_> {
         let expression = self.parse_expression()?;
         let span = start.cover(expression.span());
         Some(TrackStatement::Play { expression, span })
+    }
+
+    fn parse_event_statement(&mut self) -> Option<TrackStatement> {
+        let start = self.expect_keyword("event")?.span;
+        let name = self.expect_name("expected materialized event name")?;
+        self.expect_keyword("at")?;
+        let position = self.parse_rational()?;
+        self.expect_keyword("from")?;
+        let source_event = self.parse_string_literal("expected quoted source event id")?;
+        self.expect(
+            SyntaxTokenKind::Equals,
+            "expected '=' before materialized note",
+        )?;
+        let expression = self.parse_primary_expression()?;
+        let span = start.cover(expression.span());
+        Some(TrackStatement::Event {
+            name,
+            position,
+            source_event,
+            expression,
+            span,
+        })
     }
 
     fn parse_expression(&mut self) -> Option<Expression> {
@@ -836,6 +914,7 @@ impl Parser<'_> {
 
         Some(Expression::Note {
             degree,
+            degree_span,
             duration,
             velocity,
             pan,
@@ -948,6 +1027,43 @@ impl Parser<'_> {
                 None
             }
         }
+    }
+
+    fn parse_string_literal(&mut self, message: &str) -> Option<StringLiteral> {
+        let token = self.expect(SyntaxTokenKind::String, message)?;
+        let inner = token
+            .text
+            .strip_prefix('"')
+            .and_then(|value| value.strip_suffix('"'))
+            .unwrap_or_default();
+        let mut value = String::new();
+        let mut escaped = false;
+        for character in inner.chars() {
+            if escaped {
+                match character {
+                    '"' | '\\' => value.push(character),
+                    'n' => value.push('\n'),
+                    't' => value.push('\t'),
+                    unknown => {
+                        self.error(
+                            token.span,
+                            "MCL003",
+                            format!("unsupported string escape \\\\{unknown}"),
+                        );
+                        value.push(unknown);
+                    }
+                }
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else {
+                value.push(character);
+            }
+        }
+        Some(StringLiteral {
+            value,
+            span: token.span,
+        })
     }
 
     fn set_track_field(
@@ -1104,7 +1220,8 @@ impl Parser<'_> {
 
     fn recover_top_level(&mut self) {
         while !self.at(SyntaxTokenKind::EndOfFile) {
-            if self.at_keyword("tuning")
+            if self.at_keyword("audio")
+                || self.at_keyword("tuning")
                 || self.at_keyword("clock")
                 || self.at_keyword("instrument")
                 || self.at_keyword("bus")
@@ -1123,6 +1240,7 @@ impl Parser<'_> {
             && !self.at(SyntaxTokenKind::RightBrace)
             && !self.at_keyword("let")
             && !self.at_keyword("play")
+            && !self.at_keyword("event")
         {
             self.bump();
         }

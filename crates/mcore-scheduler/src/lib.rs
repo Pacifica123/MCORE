@@ -11,8 +11,9 @@ mod mixer;
 mod pitch;
 mod time;
 
+use mcore_assets::PreparedAssetBank;
 use mcore_domain::{
-    AutomationId, BipolarValue, BusId, ClockId, DocumentError, EventId, InstrumentId,
+    AudioAssetId, AutomationId, BipolarValue, BusId, ClockId, DocumentError, EventId, InstrumentId,
     InstrumentKind, ProjectDocument, Rational, RationalError, TrackId, UnitValue,
 };
 pub use mixer::{
@@ -72,6 +73,7 @@ pub struct ScheduledNote {
     output: BusId,
     output_bus_index: usize,
     instrument_kind: InstrumentKind,
+    sample_asset_index: Option<usize>,
     start_frame: i64,
     end_frame: i64,
     frequency_hz: f64,
@@ -103,6 +105,10 @@ impl ScheduledNote {
 
     pub const fn instrument_kind(&self) -> InstrumentKind {
         self.instrument_kind
+    }
+
+    pub const fn sample_asset_index(&self) -> Option<usize> {
+        self.sample_asset_index
     }
 
     pub const fn start_frame(&self) -> i64 {
@@ -137,6 +143,7 @@ pub struct ExecutionSnapshot {
     notes: Vec<ScheduledNote>,
     clock_boundaries: Vec<ClockBoundaryGrid>,
     mixer: MixerSnapshot,
+    assets: PreparedAssetBank,
     first_frame: Option<i64>,
     end_frame: Option<i64>,
 }
@@ -156,6 +163,10 @@ impl ExecutionSnapshot {
 
     pub const fn mixer(&self) -> &MixerSnapshot {
         &self.mixer
+    }
+
+    pub const fn assets(&self) -> &PreparedAssetBank {
+        &self.assets
     }
 
     pub const fn first_frame(&self) -> Option<i64> {
@@ -279,9 +290,26 @@ pub fn prepare_snapshot_with_block(
     sample_rate: SampleRate,
     block_frames: usize,
 ) -> Result<ExecutionSnapshot, ScheduleError> {
+    let assets = PreparedAssetBank::empty(sample_rate.get())
+        .expect("validated scheduler sample rate is positive");
+    prepare_snapshot_with_assets(document, sample_rate, block_frames, assets)
+}
+
+pub fn prepare_snapshot_with_assets(
+    document: &ProjectDocument,
+    sample_rate: SampleRate,
+    block_frames: usize,
+    assets: PreparedAssetBank,
+) -> Result<ExecutionSnapshot, ScheduleError> {
     document
         .validate()
         .map_err(ScheduleError::InvalidDocument)?;
+    if assets.sample_rate() != sample_rate.get() {
+        return Err(ScheduleError::AssetSampleRateMismatch {
+            expected: sample_rate.get(),
+            actual: assets.sample_rate(),
+        });
+    }
 
     let clocks = ClockTable::new(&document.clocks, sample_rate)?;
     let clock_boundaries = clocks.boundary_grids(&document.clocks)?;
@@ -309,6 +337,19 @@ pub fn prepare_snapshot_with_block(
             .get(track.instrument().as_str())
             .copied()
             .ok_or_else(|| ScheduleError::MissingInstrument(track.instrument().clone()))?;
+        let sample_asset_index = match instrument.kind() {
+            InstrumentKind::BuiltinSine => None,
+            InstrumentKind::BuiltinSampler => {
+                let asset_id = instrument.audio_asset().ok_or_else(|| {
+                    ScheduleError::MissingInstrumentAsset(instrument.id().clone())
+                })?;
+                Some(
+                    assets
+                        .index_of(asset_id)
+                        .ok_or_else(|| ScheduleError::MissingPreparedAsset(asset_id.clone()))?,
+                )
+            }
+        };
 
         for note in track.notes() {
             let exact_start = clocks.position_in_frames(note.start())?;
@@ -365,6 +406,7 @@ pub fn prepare_snapshot_with_block(
                     .bus_index(track.output())
                     .ok_or_else(|| ScheduleError::MissingBus(track.output().clone()))?,
                 instrument_kind: instrument.kind(),
+                sample_asset_index,
                 start_frame,
                 end_frame,
                 frequency_hz,
@@ -390,6 +432,7 @@ pub fn prepare_snapshot_with_block(
         notes: scheduled,
         clock_boundaries,
         mixer,
+        assets,
         first_frame,
         end_frame,
     })
@@ -411,6 +454,12 @@ pub enum ScheduleError {
     ZeroBlockSize,
     MissingClock(String),
     MissingInstrument(InstrumentId),
+    MissingInstrumentAsset(InstrumentId),
+    MissingPreparedAsset(AudioAssetId),
+    AssetSampleRateMismatch {
+        expected: u32,
+        actual: u32,
+    },
     MissingBus(BusId),
     MixerLimit {
         resource: &'static str,
@@ -463,6 +512,16 @@ impl fmt::Display for ScheduleError {
             Self::MissingInstrument(id) => {
                 write!(formatter, "cannot schedule missing instrument {id}")
             }
+            Self::MissingInstrumentAsset(id) => {
+                write!(formatter, "sampler instrument {id} has no audio asset")
+            }
+            Self::MissingPreparedAsset(id) => {
+                write!(formatter, "sampler audio asset {id} was not prepared")
+            }
+            Self::AssetSampleRateMismatch { expected, actual } => write!(
+                formatter,
+                "prepared assets use {actual} Hz but the schedule uses {expected} Hz"
+            ),
             Self::MissingBus(id) => write!(formatter, "cannot schedule missing bus {id}"),
             Self::MixerLimit {
                 resource,
@@ -544,6 +603,9 @@ impl Error for ScheduleError {
             | Self::ZeroBlockSize
             | Self::MissingClock(_)
             | Self::MissingInstrument(_)
+            | Self::MissingInstrumentAsset(_)
+            | Self::MissingPreparedAsset(_)
+            | Self::AssetSampleRateMismatch { .. }
             | Self::MissingBus(_)
             | Self::MixerLimit { .. }
             | Self::DelaySizeOverflow
@@ -626,6 +688,7 @@ mod tests {
                 Clock::new(child_id.clone(), tempo, meter, Some(relation)),
             ],
             tunings: vec![tuning],
+            audio_assets: vec![],
             instruments: vec![Instrument::new(
                 instrument_id.clone(),
                 InstrumentKind::BuiltinSine,

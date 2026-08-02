@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PROJECT = "examples/first-pulse"
 TIMELINE_FRAMES = 302_000
 FLOAT_FILE_BYTES = 2_416_056
-FLOAT_CHECKSUM = "9e32b2345d6b981a"
+FLOAT_CHECKSUM = "d49e33535e965a09"
 
 
 def run_render(output: Path, *options: str, expect_success: bool = True) -> str:
@@ -85,6 +85,7 @@ def check_float32(directory: Path) -> None:
     assert first_bytes[48:52] == b"data"
     assert u32(first_bytes, 52) == TIMELINE_FRAMES * 2 * 4
     assert f"checksum {FLOAT_CHECKSUM}" in output
+    assert "started 35 note(s)" in output
 
 
 def check_pcm16_tail_and_no_clobber(directory: Path) -> None:

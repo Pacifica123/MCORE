@@ -273,6 +273,7 @@ mod tests {
                 )
                 .expect("valid tuning"),
             ],
+            audio_assets: vec![],
             instruments: vec![Instrument::new(
                 instrument_id.clone(),
                 InstrumentKind::BuiltinSine,

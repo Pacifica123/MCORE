@@ -1,3 +1,4 @@
+use mcore_domain::InstrumentKind;
 use mcore_mixer::{MixerConfigError, MixerRuntime, StereoFrame};
 use mcore_scheduler::ExecutionSnapshot;
 use std::error::Error;
@@ -12,9 +13,16 @@ struct Voice {
     end_frame: i64,
     phase: f64,
     phase_step: f64,
+    source: VoiceSource,
     bus_index: usize,
     left_gain: f32,
     right_gain: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum VoiceSource {
+    Sine,
+    Sample { asset_index: usize, position: usize },
 }
 
 impl Default for Voice {
@@ -25,6 +33,7 @@ impl Default for Voice {
             end_frame: 0,
             phase: 0.0,
             phase_step: 0.0,
+            source: VoiceSource::Sine,
             bus_index: 0,
             left_gain: 0.0,
             right_gain: 0.0,
@@ -141,15 +150,37 @@ impl SineEngine {
                 if !voice.active {
                     continue;
                 }
-                let sample = voice.phase.sin() as f32;
-                self.mixer.add_input(
-                    voice.bus_index,
-                    StereoFrame {
-                        left: sample * voice.left_gain,
-                        right: sample * voice.right_gain,
-                    },
-                );
-                voice.phase = (voice.phase + voice.phase_step) % TAU;
+                let input = match &mut voice.source {
+                    VoiceSource::Sine => {
+                        let sample = voice.phase.sin() as f32;
+                        voice.phase = (voice.phase + voice.phase_step) % TAU;
+                        StereoFrame {
+                            left: sample * voice.left_gain,
+                            right: sample * voice.right_gain,
+                        }
+                    }
+                    VoiceSource::Sample {
+                        asset_index,
+                        position,
+                    } => {
+                        let Some(asset) = self.snapshot.assets().get(*asset_index) else {
+                            voice.active = false;
+                            ended_voices += 1;
+                            continue;
+                        };
+                        let Some(sample) = asset.frames().get(*position) else {
+                            voice.active = false;
+                            ended_voices += 1;
+                            continue;
+                        };
+                        *position = position.saturating_add(1);
+                        StereoFrame {
+                            left: sample.left * voice.left_gain,
+                            right: sample.right * voice.right_gain,
+                        }
+                    }
+                };
+                self.mixer.add_input(voice.bus_index, input);
             }
             let (mixed, mixer_report) = self.mixer.finish_frame(self.snapshot.mixer());
             *left_sample = mixed.left;
@@ -227,12 +258,22 @@ impl SineEngine {
         }
         let elapsed_frames = frame.saturating_sub(note.start_frame()) as f64;
         let phase = (elapsed_frames * note.phase_step_radians()) % TAU;
+        let source = match note.instrument_kind() {
+            InstrumentKind::BuiltinSine => VoiceSource::Sine,
+            InstrumentKind::BuiltinSampler => VoiceSource::Sample {
+                asset_index: note
+                    .sample_asset_index()
+                    .expect("scheduler resolves sampler asset indices"),
+                position: elapsed_frames as usize,
+            },
+        };
         self.voices[slot] = Voice {
             active: true,
             note_index,
             end_frame: note.end_frame(),
             phase,
             phase_step: note.phase_step_radians(),
+            source,
             bus_index: note.output_bus_index(),
             left_gain: note.left_gain(),
             right_gain: note.right_gain(),
@@ -428,6 +469,7 @@ mod tests {
                 )
                 .expect("valid tuning"),
             ],
+            audio_assets: vec![],
             instruments: vec![Instrument::new(
                 instrument_id.clone(),
                 InstrumentKind::BuiltinSine,

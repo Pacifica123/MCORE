@@ -4,11 +4,11 @@ use crate::{
     SendDeclaration, SyntaxTree, TextSpan, TrackDeclaration, TrackStatement, Transform,
 };
 use mcore_domain::{
-    AutomationId, AutomationLane, AutomationPoint, BipolarValue, Bus, BusId, BusKind, BusSend,
-    Clock, ClockId, ClockRelation, EventId, Frequency, Instrument, InstrumentId, InstrumentKind,
-    Meter, MusicalDuration, MusicalTime, ParameterKind, ParameterTarget, Pitch, ProjectDocument,
-    ProjectMetadata, Rational, SendId, Tempo, TimeUnit, Track, TrackId, Tuning, TuningId,
-    TuningReference, UnitValue,
+    AudioAsset, AudioAssetId, AutomationId, AutomationLane, AutomationPoint, BipolarValue, Bus,
+    BusId, BusKind, BusSend, Clock, ClockId, ClockRelation, EventId, Frequency, Instrument,
+    InstrumentId, InstrumentKind, Meter, MusicalDuration, MusicalTime, ParameterKind,
+    ParameterTarget, Pitch, ProjectDocument, ProjectMetadata, Rational, SendId, Tempo, TimeUnit,
+    Track, TrackId, Tuning, TuningId, TuningReference, UnitValue,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -36,7 +36,8 @@ pub fn compile(syntax: &SyntaxTree, metadata: ProjectMetadata) -> CompilationOut
 
     let (tunings, tuning_ids) = compiler.compile_tunings();
     let (clocks, clock_ids) = compiler.compile_clocks();
-    let (instruments, instrument_ids) = compiler.compile_instruments();
+    let (audio_assets, audio_asset_ids) = compiler.compile_audio_assets();
+    let (instruments, instrument_ids) = compiler.compile_instruments(&audio_asset_ids);
     let (buses, bus_ids) = compiler.compile_buses();
     let sends = compiler.compile_sends(&bus_ids);
     let automation = compiler.compile_automation(&bus_ids, &clock_ids);
@@ -46,6 +47,7 @@ pub fn compile(syntax: &SyntaxTree, metadata: ProjectMetadata) -> CompilationOut
         metadata,
         clocks,
         tunings,
+        audio_assets,
         instruments,
         buses,
         sends,
@@ -75,6 +77,52 @@ struct Compiler<'a> {
 }
 
 impl Compiler<'_> {
+    fn compile_audio_assets(&mut self) -> (Vec<AudioAsset>, HashMap<String, AudioAssetId>) {
+        let mut assets = Vec::new();
+        let mut ids = HashMap::new();
+        for declaration in self.syntax.declarations().iter().filter_map(|item| {
+            if let Declaration::AudioAsset(declaration) = item {
+                Some(declaration)
+            } else {
+                None
+            }
+        }) {
+            if ids.contains_key(&declaration.name.text) {
+                self.error(
+                    declaration.name.span,
+                    "MCL201",
+                    format!("duplicate audio asset name {:?}", declaration.name.text),
+                );
+                continue;
+            }
+            let id = match AudioAssetId::parse(format!("asset:{}", declaration.name.text)) {
+                Ok(id) => id,
+                Err(error) => {
+                    self.error(
+                        declaration.name.span,
+                        "MCL202",
+                        format!("invalid audio asset identifier: {error}"),
+                    );
+                    continue;
+                }
+            };
+            if declaration.relative_path.value.trim().is_empty() {
+                self.error(
+                    declaration.relative_path.span,
+                    "MCL204",
+                    "audio asset path must not be empty",
+                );
+                continue;
+            }
+            assets.push(AudioAsset::new(
+                id.clone(),
+                declaration.relative_path.value.clone(),
+            ));
+            ids.insert(declaration.name.text.clone(), id);
+        }
+        (assets, ids)
+    }
+
     fn compile_tunings(&mut self) -> (Vec<Tuning>, HashMap<String, TuningId>) {
         let mut tunings = Vec::new();
         let mut ids = HashMap::new();
@@ -148,7 +196,10 @@ impl Compiler<'_> {
         (tunings, ids)
     }
 
-    fn compile_instruments(&mut self) -> (Vec<Instrument>, HashMap<String, InstrumentId>) {
+    fn compile_instruments(
+        &mut self,
+        audio_asset_ids: &HashMap<String, AudioAssetId>,
+    ) -> (Vec<Instrument>, HashMap<String, InstrumentId>) {
         let mut instruments = Vec::new();
         let mut ids = HashMap::new();
 
@@ -178,10 +229,23 @@ impl Compiler<'_> {
                     continue;
                 }
             };
-            let kind = match declaration.kind {
-                InstrumentKindSyntax::BuiltinSine => InstrumentKind::BuiltinSine,
+            let instrument = match &declaration.kind {
+                InstrumentKindSyntax::BuiltinSine => {
+                    Instrument::new(id.clone(), InstrumentKind::BuiltinSine)
+                }
+                InstrumentKindSyntax::BuiltinSampler { asset } => {
+                    let Some(asset_id) = audio_asset_ids.get(&asset.text) else {
+                        self.error(
+                            asset.span,
+                            "MCL205",
+                            format!("unknown audio asset {:?}", asset.text),
+                        );
+                        continue;
+                    };
+                    Instrument::sampler(id.clone(), asset_id.clone())
+                }
             };
-            instruments.push(Instrument::new(id.clone(), kind));
+            instruments.push(instrument);
             ids.insert(declaration.name.text.clone(), id);
         }
 
@@ -256,9 +320,9 @@ impl Compiler<'_> {
                 },
                 None => None,
             };
-            if kind == BusKind::Master && declaration.output.is_some() {
+            if let (BusKind::Master, Some(output)) = (&kind, &declaration.output) {
                 self.error(
-                    declaration.output.as_ref().expect("checked").span,
+                    output.span,
                     "MCL214",
                     "master bus must not declare an output",
                 );
@@ -711,6 +775,7 @@ impl Compiler<'_> {
 
         let mut bindings = HashMap::new();
         let mut played = Vec::new();
+        let mut explicit = Vec::new();
         let mut play_cursor = Rational::ZERO;
         for statement in &declaration.statements {
             match statement {
@@ -754,6 +819,7 @@ impl Compiler<'_> {
                         play_cursor = next;
                     }
                 }
+                TrackStatement::Event { .. } => explicit.push(statement),
             }
         }
 
@@ -805,6 +871,116 @@ impl Compiler<'_> {
             ));
         }
 
+        let mut explicit_names = HashSet::new();
+        for statement in explicit {
+            let TrackStatement::Event {
+                name,
+                position,
+                source_event,
+                expression,
+                span,
+            } = statement
+            else {
+                unreachable!("explicit list only contains event statements");
+            };
+            if !explicit_names.insert(name.text.clone()) {
+                self.error(
+                    name.span,
+                    "MCL201",
+                    format!("duplicate event name {:?}", name.text),
+                );
+                continue;
+            }
+            let Expression::Note {
+                degree,
+                duration,
+                velocity,
+                pan,
+                ..
+            } = expression
+            else {
+                self.error(
+                    *span,
+                    "MCL212",
+                    "materialized event must contain one note(...) expression",
+                );
+                continue;
+            };
+            let position_span = position.span;
+            let Some(position_value) = self.rational(*position) else {
+                continue;
+            };
+            if position_value.is_negative() {
+                self.error(
+                    position_span,
+                    "MCL208",
+                    "event position must not be negative",
+                );
+                continue;
+            }
+            let Some(duration_value) = self.rational(*duration) else {
+                continue;
+            };
+            let Ok(duration) = MusicalDuration::new(duration_value, TimeUnit::Beats) else {
+                self.error(duration.span, "MCL208", "event duration must be positive");
+                continue;
+            };
+            let velocity_value = match velocity {
+                Some(value) => self.rational(*value),
+                None => Some(Rational::ONE),
+            };
+            let pan_value = match pan {
+                Some(value) => self.rational(*value),
+                None => Some(Rational::ZERO),
+            };
+            let (Some(velocity_value), Some(pan_value)) = (velocity_value, pan_value) else {
+                continue;
+            };
+            let Ok(velocity) = UnitValue::new(velocity_value) else {
+                self.error(*span, "MCL209", "event velocity must be in 0..=1");
+                continue;
+            };
+            let Ok(pan) = BipolarValue::new(pan_value) else {
+                self.error(*span, "MCL209", "event pan must be in -1..=1");
+                continue;
+            };
+            let event_id =
+                match EventId::parse(format!("event:{}.{}", declaration.name.text, name.text)) {
+                    Ok(id) => id,
+                    Err(error) => {
+                        self.error(
+                            name.span,
+                            "MCL202",
+                            format!("invalid event identifier: {error}"),
+                        );
+                        continue;
+                    }
+                };
+            let source_id = match EventId::parse(source_event.value.clone()) {
+                Ok(id) => id,
+                Err(error) => {
+                    self.error(
+                        source_event.span,
+                        "MCL202",
+                        format!("invalid materialization source event: {error}"),
+                    );
+                    continue;
+                }
+            };
+            notes.push(mcore_domain::NoteEvent::materialized(
+                event_id,
+                MusicalTime::new(clock_id.clone(), position_value, TimeUnit::Beats),
+                duration,
+                Pitch::Degree {
+                    tuning: tuning_id.clone(),
+                    degree: *degree,
+                },
+                velocity,
+                pan,
+                source_id,
+            ));
+        }
+
         Some(Track::new(
             track_id,
             clock_id,
@@ -826,6 +1002,7 @@ impl Compiler<'_> {
                 velocity,
                 pan,
                 span,
+                ..
             } => {
                 let duration = self.rational(*duration)?;
                 if !duration.is_positive() {

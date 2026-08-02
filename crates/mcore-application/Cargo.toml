@@ -1,0 +1,16 @@
+[package]
+name = "mcore-application"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Structured editing, history, materialization, and persistence API for MCORE"
+publish = false
+
+[dependencies]
+mcore-domain = { path = "../mcore-domain" }
+mcore-language = { path = "../mcore-language" }
+mcore-project = { path = "../mcore-project" }
+
+[lints]
+workspace = true

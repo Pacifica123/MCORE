@@ -16,12 +16,14 @@ my-piece/
     optional-scale.scl
     optional-mapping.kbm
   assets/
+    glass-hit.wav
   mcore.lock
 ```
 
-Для первого рабочего среза обязательны только `mcore.toml` и входной `.mcore`.
-Каталоги `tunings/`, `assets/` и lock-файл вводятся теми патчами, которые
-начинают их использовать.
+Обязательны только `mcore.toml` и входной `.mcore`. Каталог `assets/` становится
+обязательным для проекта лишь после объявления `audio ... = wav(...)`.
+`tunings/` и lock-файл вводятся следующими патчами, которые начнут их
+использовать.
 
 Начиная с этапа `music-language-parser`, обязательные два файла реализованы.
 Parser manifest намеренно принимает только перечисленные ниже поля: неизвестное
@@ -60,6 +62,22 @@ deterministic_seed = 7302026
 - один файл может подключать другие файлы только внутри проекта;
 - произвольного доступа к ОС и сети у языка нет.
 
+## Аудиоассеты
+
+```text
+audio glass_hit = wav("assets/glass-hit.wav")
+instrument sampled = builtin.sampler(asset: glass_hit)
+```
+
+Путь хранится относительно корня проекта. Разрешены только обычные компоненты
+без `.`, `..` и absolute prefix. Файл обязан быть обычным non-symlink `.wav`, а
+его canonical path — оставаться внутри проекта.
+
+Формат v0 читает mono/stereo PCM16 либо float32 classic RIFF/WAVE. Source
+sample rate сохраняется как метаданные подготовленного ассета; buffer будущего
+`ExecutionSnapshot` заранее пересчитывается в rate выбранного backend/render.
+Абсолютный путь и runtime-индекс ассета на диск не записываются.
+
 ## Стабильные ID
 
 Читаемый ID состоит из ASCII-букв, цифр, `-`, `_`, `.`, `:` и занимает не
@@ -76,6 +94,8 @@ deterministic_seed = 7302026
 bus music        -> bus:music
 send room        -> send:room
 automation swell -> automation:swell
+audio glass_hit   -> asset:glass_hit
+event e00000      -> event:track-name.e00000
 ```
 
 Automation хранит смысловой путь `bus:music.gain` или `bus:music.pan`.
@@ -144,6 +164,10 @@ frequency(440 Hz)
 Равенство последних битов между разными архитектурами CPU пока не является
 контрактом. Для стороннего плагина проект хранит версию и отмечает возможную
 недетерминированность.
+
+Встроенный WAV входит в набор зафиксированных входов. Его bytes и выбранный
+sample rate влияют на checksum рендера. Линейный resampling выполняется до DSP
+и повторяется детерминированно в рамках той же версии/платформы.
 
 ## Упаковка
 

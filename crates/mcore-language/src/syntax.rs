@@ -51,6 +51,19 @@ pub struct RationalLiteral {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StringLiteral {
+    pub value: String,
+    pub span: TextSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AudioAssetDeclaration {
+    pub name: Name,
+    pub relative_path: StringLiteral,
+    pub span: TextSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TuningDeclaration {
     pub name: Name,
     pub divisions: u16,
@@ -80,9 +93,10 @@ pub struct ClockDeclaration {
     pub span: TextSpan,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum InstrumentKindSyntax {
     BuiltinSine,
+    BuiltinSampler { asset: Name },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -154,6 +168,7 @@ pub struct AutomationDeclaration {
 pub enum Expression {
     Note {
         degree: i64,
+        degree_span: TextSpan,
         duration: RationalLiteral,
         velocity: Option<RationalLiteral>,
         pan: Option<RationalLiteral>,
@@ -214,6 +229,13 @@ pub enum TrackStatement {
         expression: Expression,
         span: TextSpan,
     },
+    Event {
+        name: Name,
+        position: RationalLiteral,
+        source_event: StringLiteral,
+        expression: Expression,
+        span: TextSpan,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -229,6 +251,7 @@ pub struct TrackDeclaration {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Declaration {
+    AudioAsset(AudioAssetDeclaration),
     Tuning(TuningDeclaration),
     Clock(ClockDeclaration),
     Instrument(InstrumentDeclaration),
@@ -241,6 +264,7 @@ pub enum Declaration {
 impl Declaration {
     pub const fn span(&self) -> TextSpan {
         match self {
+            Self::AudioAsset(declaration) => declaration.span,
             Self::Tuning(declaration) => declaration.span,
             Self::Clock(declaration) => declaration.span,
             Self::Instrument(declaration) => declaration.span,

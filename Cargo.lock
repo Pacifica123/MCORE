@@ -75,6 +75,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
 
 [[package]]
+name = "mcore-application"
+version = "0.1.0"
+dependencies = [
+ "mcore-domain",
+ "mcore-language",
+ "mcore-project",
+]
+
+[[package]]
+name = "mcore-assets"
+version = "0.1.0"
+dependencies = [
+ "mcore-domain",
+]
+
+[[package]]
 name = "mcore-audio"
 version = "0.1.0"
 dependencies = [
@@ -89,8 +105,11 @@ dependencies = [
 name = "mcore-cli"
 version = "0.1.0"
 dependencies = [
+ "mcore-application",
+ "mcore-assets",
  "mcore-audio",
  "mcore-domain",
+ "mcore-editor",
  "mcore-engine",
  "mcore-live",
  "mcore-project",
@@ -101,6 +120,14 @@ dependencies = [
 [[package]]
 name = "mcore-domain"
 version = "0.1.0"
+
+[[package]]
+name = "mcore-editor"
+version = "0.1.0"
+dependencies = [
+ "mcore-application",
+ "mcore-domain",
+]
 
 [[package]]
 name = "mcore-engine"
@@ -122,6 +149,7 @@ dependencies = [
 name = "mcore-live"
 version = "0.1.0"
 dependencies = [
+ "mcore-assets",
  "mcore-audio",
  "mcore-domain",
  "mcore-engine",
@@ -158,6 +186,7 @@ dependencies = [
 name = "mcore-scheduler"
 version = "0.1.0"
 dependencies = [
+ "mcore-assets",
  "mcore-domain",
 ]
 

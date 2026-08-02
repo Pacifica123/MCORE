@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 mcore-audio = { path = "../mcore-audio" }
+mcore-assets = { path = "../mcore-assets" }
 mcore-domain = { path = "../mcore-domain" }
 mcore-project = { path = "../mcore-project" }
 mcore-scheduler = { path = "../mcore-scheduler" }

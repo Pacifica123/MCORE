@@ -12,6 +12,8 @@
 - дорожка входит в channel, затем проходит group и master;
 - aux получает обычные посылы, а обратный маршрут имеет явную задержку;
 - две независимые lanes модулируют один `music.gain`;
+- project-local WAV заранее переводится из `24000` в `48000 Hz` и проходит
+  тот же mixer;
 - идентификаторы, созданные парсером, должны оставаться стабильными между
   перезагрузками.
 
@@ -22,19 +24,21 @@ cargo run -p mcore-cli -- check examples/first-pulse
 cargo run -p mcore-cli -- probe examples/first-pulse
 cargo run -p mcore-cli -- play examples/first-pulse
 cargo run -p mcore-cli -- live examples/first-pulse
+cargo run -p mcore-cli -- editor examples/first-pulse --no-open
 cargo run -p mcore-cli -- render examples/first-pulse \
   --output /tmp/first-pulse.wav
 ```
 
-Парсер строит 19-EDO, две связанные системы часов, sine-инструмент, четыре
-шины, три посыла, три automation lanes и дорожку с 28 нотами. Конечный
-`.repeat(7)` выбран намеренно: бесконечные циклы принадлежат transport, а не
-маскируются конечным `ProjectDocument`.
+Парсер строит 19-EDO, две связанные системы часов, sine- и sampler-инструменты,
+четыре шины, три посыла, три automation lanes и две дорожки: 28 вычисленных
+sine-нот и 7 one-shot запусков `assets/glass-hit.wav`. Конечный `.repeat(7)`
+выбран намеренно: бесконечные циклы принадлежат transport, а не маскируются
+конечным `ProjectDocument`.
 
-При `48000 Hz` headless-проба строит 28 событий в диапазоне
-`8000..302000` сэмплов. Первая граница равна точному сдвигу `1/3` родительской
+При `48000 Hz` headless-проба строит 35 событий в диапазоне `0..302000`
+сэмплов. У sine-дорожки первая граница равна точному сдвигу `1/3` родительской
 доли, а интервалы внутри паттерна сохраняют исходные пятые доли до последнего
-этапа планирования.
+этапа планирования. WAV-дорожка начинает первый one-shot на frame `0`.
 
 При block size `256` feedback-посыл `shimmer-return` получает ровно `256`
 frames задержки. `probe` также показывает восемь стабильных числовых
@@ -43,8 +47,8 @@ gain/pan-адресов. `breathe` и `flicker` складываются в ад
 
 Офлайн-рендер при той же геометрии создаёт ровно `302000` stereo frames, без
 нулевого дополнения до следующего блока. `float32`-файл занимает `2416056`
-байт и имеет checksum audio data `9e32b2345d6b981a` для текущего встроенного
-DSP:
+байт и имеет checksum audio data `d49e33535e965a09` для текущего общего
+sine/sampler DSP:
 
 ```bash
 cargo run -p mcore-cli -- render examples/first-pulse \
@@ -57,6 +61,10 @@ cargo run -p mcore-cli -- render examples/first-pulse \
 
 Checksum фиксирует этот конкретный нормативный пример и должен обновляться
 осознанно при изменении DSP.
+
+Pattern Editor показывает обе процедурные дорожки read-only. Materialize
+создаёт третью независимую дорожку с 28 явными событиями, после чего их можно
+менять и удалять через общий undo/redo и сохранить обратно в `.mcore`.
 
 Для непрерывного прослушивания:
 

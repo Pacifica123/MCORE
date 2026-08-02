@@ -8,6 +8,7 @@ description = "Exact musical-clock scheduling and execution snapshots for MCORE"
 publish = false
 
 [dependencies]
+mcore-assets = { path = "../mcore-assets" }
 mcore-domain = { path = "../mcore-domain" }
 
 [lints]

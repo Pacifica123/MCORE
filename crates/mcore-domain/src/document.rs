@@ -1,6 +1,7 @@
 use crate::{
-    AutomationId, BipolarValue, BusId, ClockId, EventId, InstrumentId, MusicalDuration,
-    MusicalTime, Pitch, ProjectId, Rational, SendId, Tempo, TrackId, Tuning, UnitValue,
+    AudioAssetId, AutomationId, BipolarValue, BusId, ClockId, EventId, InstrumentId,
+    MusicalDuration, MusicalTime, Pitch, ProjectId, Rational, SendId, Tempo, TrackId, Tuning,
+    UnitValue,
 };
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
@@ -131,17 +132,54 @@ impl Clock {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InstrumentKind {
     BuiltinSine,
+    BuiltinSampler,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AudioAsset {
+    id: AudioAssetId,
+    relative_path: String,
+}
+
+impl AudioAsset {
+    pub fn new(id: AudioAssetId, relative_path: impl Into<String>) -> Self {
+        Self {
+            id,
+            relative_path: relative_path.into(),
+        }
+    }
+
+    pub fn id(&self) -> &AudioAssetId {
+        &self.id
+    }
+
+    pub fn relative_path(&self) -> &str {
+        &self.relative_path
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Instrument {
     id: InstrumentId,
     kind: InstrumentKind,
+    audio_asset: Option<AudioAssetId>,
 }
 
 impl Instrument {
     pub const fn new(id: InstrumentId, kind: InstrumentKind) -> Self {
-        Self { id, kind }
+        Self {
+            id,
+            kind,
+            audio_asset: None,
+        }
+    }
+
+    pub const fn sampler(id: InstrumentId, audio_asset: AudioAssetId) -> Self {
+        Self {
+            id,
+            kind: InstrumentKind::BuiltinSampler,
+            audio_asset: Some(audio_asset),
+        }
     }
 
     pub fn id(&self) -> &InstrumentId {
@@ -150,6 +188,10 @@ impl Instrument {
 
     pub const fn kind(&self) -> InstrumentKind {
         self.kind
+    }
+
+    pub const fn audio_asset(&self) -> Option<&AudioAssetId> {
+        self.audio_asset.as_ref()
     }
 }
 
@@ -382,6 +424,13 @@ pub struct NoteEvent {
     pitch: Pitch,
     velocity: UnitValue,
     pan: BipolarValue,
+    origin: EventOrigin,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum EventOrigin {
+    Procedural,
+    Materialized { source_event: EventId },
 }
 
 impl NoteEvent {
@@ -400,6 +449,27 @@ impl NoteEvent {
             pitch,
             velocity,
             pan,
+            origin: EventOrigin::Procedural,
+        }
+    }
+
+    pub const fn materialized(
+        id: EventId,
+        start: MusicalTime,
+        duration: MusicalDuration,
+        pitch: Pitch,
+        velocity: UnitValue,
+        pan: BipolarValue,
+        source_event: EventId,
+    ) -> Self {
+        Self {
+            id,
+            start,
+            duration,
+            pitch,
+            velocity,
+            pan,
+            origin: EventOrigin::Materialized { source_event },
         }
     }
 
@@ -425,6 +495,10 @@ impl NoteEvent {
 
     pub const fn pan(&self) -> BipolarValue {
         self.pan
+    }
+
+    pub const fn origin(&self) -> &EventOrigin {
+        &self.origin
     }
 }
 
@@ -480,6 +554,7 @@ pub struct ProjectDocument {
     pub metadata: ProjectMetadata,
     pub clocks: Vec<Clock>,
     pub tunings: Vec<Tuning>,
+    pub audio_assets: Vec<AudioAsset>,
     pub instruments: Vec<Instrument>,
     pub buses: Vec<Bus>,
     pub sends: Vec<BusSend>,
@@ -497,6 +572,10 @@ impl ProjectDocument {
 
         let clocks = unique_map("clock", self.clocks.iter().map(|item| item.id().as_str()))?;
         let tunings = unique_set("tuning", self.tunings.iter().map(|item| item.id().as_str()))?;
+        let audio_assets = unique_set(
+            "audio asset",
+            self.audio_assets.iter().map(|item| item.id().as_str()),
+        )?;
         let instruments = unique_set(
             "instrument",
             self.instruments.iter().map(|item| item.id().as_str()),
@@ -508,6 +587,35 @@ impl ProjectDocument {
             self.automation.iter().map(|item| item.id().as_str()),
         )?;
         unique_set("track", self.tracks.iter().map(|item| item.id().as_str()))?;
+
+        for asset in &self.audio_assets {
+            if asset.relative_path().trim().is_empty() {
+                return Err(DocumentError::InvalidAudioAssetPath {
+                    asset_id: asset.id().as_str().to_owned(),
+                });
+            }
+        }
+
+        for instrument in &self.instruments {
+            match (instrument.kind(), instrument.audio_asset()) {
+                (InstrumentKind::BuiltinSine, None) => {}
+                (InstrumentKind::BuiltinSampler, Some(asset))
+                    if audio_assets.contains(asset.as_str()) => {}
+                (InstrumentKind::BuiltinSampler, Some(asset)) => {
+                    return Err(DocumentError::missing(
+                        "instrument",
+                        instrument.id().as_str(),
+                        "audio asset",
+                        asset.as_str(),
+                    ));
+                }
+                (InstrumentKind::BuiltinSine, Some(_)) | (InstrumentKind::BuiltinSampler, None) => {
+                    return Err(DocumentError::InvalidInstrumentAsset {
+                        instrument_id: instrument.id().as_str().to_owned(),
+                    });
+                }
+            }
+        }
 
         for clock in &self.clocks {
             if let Some(relation) = clock.relation() {
@@ -812,6 +920,12 @@ pub enum DocumentError {
         field: &'static str,
         target_id: String,
     },
+    InvalidAudioAssetPath {
+        asset_id: String,
+    },
+    InvalidInstrumentAsset {
+        instrument_id: String,
+    },
     MasterBusCount {
         actual: usize,
     },
@@ -892,6 +1006,13 @@ impl fmt::Display for DocumentError {
             } => write!(
                 formatter,
                 "{owner_entity} {owner_id:?} references missing {field} {target_id:?}"
+            ),
+            Self::InvalidAudioAssetPath { asset_id } => {
+                write!(formatter, "audio asset {asset_id:?} has an empty path")
+            }
+            Self::InvalidInstrumentAsset { instrument_id } => write!(
+                formatter,
+                "instrument {instrument_id:?} has an asset configuration incompatible with its kind"
             ),
             Self::MasterBusCount { actual } => {
                 write!(
@@ -993,6 +1114,7 @@ mod tests {
                 Clock::new(child_clock.clone(), tempo, meter, Some(child_relation)),
             ],
             tunings: vec![tuning],
+            audio_assets: vec![],
             instruments: vec![Instrument::new(
                 instrument_id.clone(),
                 InstrumentKind::BuiltinSine,

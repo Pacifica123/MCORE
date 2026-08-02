@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MCORE Pattern Editor</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <p class="eyebrow">MCORE / local application API</p>
+      <h1 id="project-title">Loading project</h1>
+    </div>
+    <div class="toolbar">
+      <span id="status" class="status">Connecting</span>
+      <button id="undo" type="button">Undo</button>
+      <button id="redo" type="button">Redo</button>
+      <button id="save" class="primary" type="button">Save</button>
+    </div>
+  </header>
+  <main class="workspace">
+    <aside class="sidebar">
+      <section>
+        <div class="section-head"><h2>Tracks</h2><span id="track-count"></span></div>
+        <div id="tracks" class="stack"></div>
+      </section>
+      <section>
+        <div class="section-head"><h2>Mixer</h2><span>exact gain</span></div>
+        <div id="buses" class="stack"></div>
+      </section>
+    </aside>
+    <section class="editor-pane">
+      <div class="editor-head">
+        <div>
+          <p class="eyebrow">Pattern Editor</p>
+          <h2 id="track-title">Select a track</h2>
+        </div>
+        <button id="materialize" type="button" disabled>Materialize generated events</button>
+      </div>
+      <div id="ruler" class="ruler"></div>
+      <div id="pattern" class="pattern" aria-label="Pattern notes"></div>
+      <div class="legend">
+        <span><i class="swatch procedural"></i> procedural, read-only</span>
+        <span><i class="swatch editable"></i> materialized, editable</span>
+      </div>
+      <section id="inspector" class="inspector hidden">
+        <div>
+          <p class="eyebrow">Selected event</p>
+          <strong id="event-id"></strong>
+          <p id="event-origin" class="muted"></p>
+        </div>
+        <label>Degree <input id="degree" type="number" step="1"></label>
+        <button id="apply-degree" class="primary" type="button">Apply degree</button>
+        <button id="delete-event" class="danger" type="button">Delete event</button>
+      </section>
+      <div id="empty" class="empty hidden"></div>
+    </section>
+  </main>
+  <script src="/app.js" defer></script>
+</body>
+</html>

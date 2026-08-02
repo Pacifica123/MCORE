@@ -11,12 +11,14 @@ MCORE не строится как копия FL Studio. Основа проек
 
 ## Текущее состояние
 
-Репозиторий завершил первый выбранный вертикальный срез U этапом
-`mixer-automation`, а затем закрыл U02 этапом `offline-wav-render`.
+Репозиторий завершил первый выбранный вертикальный срез U, U02
+`offline-wav-render`, а затем одним зависимым срезом закрыл U10, U08 и U14:
+application API с первым Pattern Editor, sampler/audio assets и явную
+материализацию процедурной музыки.
 
 Уже есть:
 
-- Cargo workspace из десяти изолированных слоёв;
+- Cargo workspace из тринадцати изолированных слоёв;
 - точные сокращённые дроби для времени, темпа и интервалов;
 - независимые музыкальные часы и связи между ними;
 - высота как ступень строя, отношение/центы или частота, а не MIDI `0..127`;
@@ -69,10 +71,21 @@ MCORE не строится как копия FL Studio. Основа проек
 - точная длина timeline и управляемый хвост feedback;
 - peak/RMS, overload/clipping и checksum рендера;
 - безопасная временная запись и атомарная публикация готового файла.
+- общий `mcore-application` со структурированными командами и revision guard;
+- source-preserving изменения, undo/redo, защита от внешней перезаписи и
+  атомарный save;
+- команда `mcore editor` и локальный графический Pattern Editor без отдельной
+  копии композиции;
+- безопасный каталог project-local WAV, потоковый PCM16/float32 decoder и
+  resampling до запуска звука;
+- первый `builtin.sampler(asset: ...)`, работающий через существующие mixer,
+  automation, realtime и offline пути;
+- адресуемые `event ... at ... from ... = note(...)` с происхождением;
+- материализация генератора в новый независимый track, графическое изменение и
+  удаление событий.
 
-Первый выбранный рабочий срез U завершён, U02 также закрыт. Следующий этап —
-общий application API и минимальный графический редактор одного типа. Полная
-очередь U02, U08 и U10–U16 теперь явно зафиксирована в roadmap.
+U10, U08 и U14 завершены последовательно поверх одного application API.
+Следующий этап roadmap — `nonlinear-arrangement-graph` (U11).
 
 ## Быстрая проверка
 
@@ -83,12 +96,45 @@ cargo fmt --all -- --check
 cargo check --workspace --all-targets
 cargo test --workspace --all-targets
 python3 tools/check_contracts.py
+python3 tools/check_application_workflow.py
 cargo run -p mcore-cli -- contracts
 cargo run -p mcore-cli -- check examples/first-pulse
 cargo run -p mcore-cli -- probe examples/first-pulse
 cargo run -p mcore-cli -- render examples/first-pulse \
   --output /tmp/mcore-first-pulse.wav
 ```
+
+## Графический Pattern Editor
+
+```bash
+cargo run -p mcore-cli -- editor examples/first-pulse
+```
+
+Команда поднимает только локальный `127.0.0.1:3210`, открывает страницу через
+`xdg-open` и не отправляет проект наружу. `--no-open` оставляет запуск браузера
+пользователю, `--port N` меняет порт.
+
+Pattern Editor показывает результат процедурных дорожек, но не выдаёт его за
+обычные вручную созданные ноты. Кнопка Materialize создаёт отдельную дорожку с
+явными событиями и происхождением. После этого степень ноты можно изменить или
+событие можно удалить; Undo/Redo и Save проходят через `mcore-application`.
+Gain шин редактируется тем же API даже до материализации.
+
+## Sampler и аудиоассеты
+
+Каталог объявляется прямо в `.mcore`, а путь остаётся относительным папке
+проекта:
+
+```text
+audio glass_hit = wav("assets/glass-hit.wav")
+instrument glass_sampler = builtin.sampler(asset: glass_hit)
+```
+
+Поддержаны mono/stereo WAV PCM16 и IEEE float32. Файл должен быть обычным
+несимвольным `.wav` внутри проекта и не превышать защитные лимиты. Decoder
+читает его последовательно, а stereo-буфер и нужный sample rate готовятся в
+обычном потоке до создания `ExecutionSnapshot`. Первый sampler играет ассет
+однократно на естественной скорости; высота ноты пока не меняет скорость.
 
 ## Офлайн-рендер
 
@@ -111,7 +157,8 @@ cargo run -p mcore-cli -- render examples/first-pulse \
   --tail-frames 48000
 ```
 
-Рендер использует те же scheduler, sine engine, mixer, automation и feedback,
+Рендер использует те же scheduler, встроенный synth/sampler engine, mixer,
+automation и feedback,
 что realtime-путь. Последний неполный аппаратный блок не дополняется нулями:
 для нормативного проекта записывается ровно `302000` frames. Существующий файл
 сохраняется, пока пользователь явно не передал `--force`.
@@ -194,7 +241,8 @@ cargo run -p mcore-cli -- watch examples/first-pulse
 Исправный файл заменяет последний документ целиком. Ошибочная версия показывает
 диагностику и не уничтожает предыдущую.
 
-Headless-проба запускает реальный scheduler и sine-DSP, но не создаёт WAV:
+Headless-проба запускает реальный scheduler и общий synth/sampler DSP, но не
+создаёт WAV:
 
 ```bash
 cargo run -p mcore-cli -- probe examples/first-pulse \
@@ -209,9 +257,12 @@ cargo run -p mcore-cli -- probe examples/first-pulse \
 
 ```text
 crates/
+  mcore-application/ структурированные edits, history, materialize и save
+  mcore-assets/    безопасный WAV-каталог и off-callback resampling
   mcore-audio/     transport, PipeWire/JACK output и realtime-счётчики
   mcore-domain/    точная музыкальная модель, не зависящая от UI и аудио
-  mcore-engine/    предвыделенные sine-голоса и headless DSP backend
+  mcore-editor/    локальный HTTP shell и первый Pattern Editor
+  mcore-engine/    предвыделенные synth/sampler-голоса и headless DSP backend
   mcore-language/  CST, парсер и сборка музыкального документа
   mcore-live/      фоновая компиляция и безопасный обмен снимками
   mcore-mixer/     предвыделенный DSP-граф шин и automation
@@ -220,6 +271,7 @@ crates/
   mcore-scheduler/ точное sample-расписание и execution snapshot
   mcore-cli/       консольная точка входа
 docs/
+  application-api-and-minimal-editor.md
   architecture.md
   hot-reload.md
   language-v0.md
@@ -231,7 +283,9 @@ docs/
   realtime-audio-output.md
   realtime-safety.md
   roadmap.md
+  sampler-and-audio-assets.md
   scheduler-and-synth.md
+  materialize-generated-music.md
 examples/
   first-pulse/     исполняемый нормативный текстовый проект
 ```
@@ -241,8 +295,7 @@ examples/
 - Linux является первой платформой.
 - Проект работает локально, без обязательного аккаунта, сервера и телеметрии.
 - Встроенного ИИ, обученных моделей и функции «сочини за меня» нет.
-- Импорт готовых аудиофайлов в будущем допустим, внешний аудиовход не входит в
-  продукт.
+- Импорт готовых аудиофайлов реализован; внешний аудиовход не входит в продукт.
 - Физические MIDI-контроллеры и CV/Gate не входят в продукт; внутренние MIDI- и
   MPE-представления при этом допустимы.
 - Звуковое ядро не зависит от будущего GUI.

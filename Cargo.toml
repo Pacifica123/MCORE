@@ -1,9 +1,12 @@
 [workspace]
 members = [
+    "crates/mcore-application",
+    "crates/mcore-assets",
     "crates/mcore-audio",
     "crates/mcore-cli",
     "crates/mcore-domain",
     "crates/mcore-engine",
+    "crates/mcore-editor",
     "crates/mcore-language",
     "crates/mcore-live",
     "crates/mcore-mixer",

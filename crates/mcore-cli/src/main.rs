@@ -1,12 +1,15 @@
+use mcore_application::Application;
+use mcore_assets::{AssetCatalog, load_and_prepare};
 use mcore_audio::{
     BackendKind, OutputRequest, PlaybackMode, RealtimeRenderer, StopToken, open_output,
 };
 use mcore_domain::{EXPERIMENTAL_FORMAT_VERSION, ParameterKind, ProjectDocument, Rational};
+use mcore_editor::{EditorOptions, serve};
 use mcore_engine::{HeadlessBackend, SineEngine};
 use mcore_live::{LiveEvent, LiveSession, LiveStartError, ReloadPolicy};
-use mcore_project::{Diagnostic, ProjectWatchEvent, ProjectWatcher, load_project};
+use mcore_project::{Diagnostic, LoadedProject, ProjectWatchEvent, ProjectWatcher, load_project};
 use mcore_render::{WavEncoding, WavRenderOptions, render_snapshot_to_wav};
-use mcore_scheduler::{ExecutionSnapshot, SampleRate, prepare_snapshot_with_block};
+use mcore_scheduler::{ExecutionSnapshot, SampleRate, prepare_snapshot_with_assets};
 use std::env;
 use std::io;
 use std::path::PathBuf;
@@ -25,6 +28,7 @@ MCORE — Music Computational Orchestration and Rhythmic Engine
 
 Usage:
   mcore check [PROJECT]                 Parse and validate a project folder
+  mcore editor [PROJECT] [OPTIONS]      Open the local graphical Pattern Editor
   mcore live [PROJECT] [OPTIONS]        Play and apply external-editor changes
   mcore play [PROJECT] [OPTIONS]        Play through PipeWire or JACK
   mcore probe [PROJECT] [OPTIONS]       Schedule and run the headless synth
@@ -64,6 +68,10 @@ Live options:
   --apply BOUNDARY   block, beat[:CLOCK], bar[:CLOCK], or cycle:CLOCK
                      (default: bar of the first root clock)
 
+Editor options:
+  --port N           Local HTTP port (default: 3210)
+  --no-open          Do not launch xdg-open automatically
+
 PROJECT defaults to the current directory. JACK owns its server geometry, so
 explicit rate/block requests must match it. Probe and render never open an
 audio device.
@@ -73,6 +81,11 @@ audio device.
 enum Command {
     Check(PathBuf),
     Contracts,
+    Editor {
+        project: PathBuf,
+        port: u16,
+        open_browser: bool,
+    },
     Help,
     Live {
         project: PathBuf,
@@ -122,6 +135,7 @@ fn parse_command(arguments: &[String]) -> Result<Command, String> {
         "--help" | "-h" | "help" if arguments.len() == 1 => Ok(Command::Help),
         "--version" | "-V" | "version" if arguments.len() == 1 => Ok(Command::Version),
         "contracts" if arguments.len() == 1 => Ok(Command::Contracts),
+        "editor" => parse_editor(&arguments[1..]),
         "check" => match arguments.get(1..) {
             Some([]) => Ok(Command::Check(PathBuf::from("."))),
             Some([project]) => Ok(Command::Check(PathBuf::from(project))),
@@ -134,6 +148,45 @@ fn parse_command(arguments: &[String]) -> Result<Command, String> {
         "watch" => parse_watch(&arguments[1..]),
         other => Err(format!("unknown command {other:?}")),
     }
+}
+
+fn parse_editor(arguments: &[String]) -> Result<Command, String> {
+    let mut project = None;
+    let mut port = 3210u16;
+    let mut open_browser = true;
+    let mut index = 0;
+    while index < arguments.len() {
+        match arguments[index].as_str() {
+            "--port" => {
+                port = parse_positive_option(arguments, index, "--port")?;
+                index += 2;
+            }
+            "--no-open" => {
+                if !open_browser {
+                    return Err("--no-open may only be specified once".to_owned());
+                }
+                open_browser = false;
+                index += 1;
+            }
+            option if option.starts_with('-') => {
+                return Err(format!("unknown editor option {option:?}"));
+            }
+            value if project.is_some() => {
+                return Err(format!(
+                    "editor accepts at most one PROJECT argument; unexpected {value:?}"
+                ));
+            }
+            value => {
+                project = Some(PathBuf::from(value));
+                index += 1;
+            }
+        }
+    }
+    Ok(Command::Editor {
+        project: project.unwrap_or_else(|| PathBuf::from(".")),
+        port,
+        open_browser,
+    })
 }
 
 fn parse_live(arguments: &[String]) -> Result<Command, String> {
@@ -455,6 +508,11 @@ fn main() -> ExitCode {
         Command::Version => println!("mcore {}", env!("CARGO_PKG_VERSION")),
         Command::Contracts => print_contracts(),
         Command::Check(project) => return check_project(project),
+        Command::Editor {
+            project,
+            port,
+            open_browser,
+        } => return editor_project(project, port, open_browser),
         Command::Live {
             project,
             backend,
@@ -523,6 +581,32 @@ fn main() -> ExitCode {
         Command::Watch { project, poll_ms } => return watch_project(project, poll_ms),
     }
     ExitCode::SUCCESS
+}
+
+fn editor_project(project: PathBuf, port: u16, open_browser: bool) -> ExitCode {
+    let application = match Application::open(&project) {
+        Ok(application) => application,
+        Err(error) => {
+            eprintln!("cannot open editor project: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!("MCORE editor: http://127.0.0.1:{port}/");
+    println!("the server is local-only; press Ctrl+C to stop");
+    match serve(application, EditorOptions { port, open_browser }) {
+        Ok(report) => {
+            println!(
+                "editor stopped after {} request(s); last state {}",
+                report.requests,
+                if report.saved { "saved" } else { "unsaved" }
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("editor failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn live_project(
@@ -728,15 +812,13 @@ fn play_project(
             return ExitCode::FAILURE;
         }
     };
-    let snapshot =
-        match prepare_snapshot_with_block(project.document(), sample_rate, descriptor.block_frames)
-        {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                eprintln!("schedule rejected: {error}");
-                return ExitCode::FAILURE;
-            }
-        };
+    let snapshot = match prepare_loaded_project(&project, sample_rate, descriptor.block_frames) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            eprintln!("schedule rejected: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     print_schedule_summary(project.document(), &snapshot);
     let engine = match SineEngine::new(Arc::new(snapshot), maximum_voices) {
         Ok(engine) => engine,
@@ -804,6 +886,10 @@ fn arm_enter_stop(stop: StopToken) {
 fn check_project(project: PathBuf) -> ExitCode {
     match load_project(&project) {
         Ok(project) => {
+            if let Err(error) = AssetCatalog::load(project.root(), project.document()) {
+                eprintln!("audio assets rejected: {error}");
+                return ExitCode::FAILURE;
+            }
             print_summary(project.document());
             ExitCode::SUCCESS
         }
@@ -812,6 +898,17 @@ fn check_project(project: PathBuf) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn prepare_loaded_project(
+    project: &LoadedProject,
+    sample_rate: SampleRate,
+    block_frames: usize,
+) -> Result<ExecutionSnapshot, String> {
+    let assets = load_and_prepare(project.root(), project.document(), sample_rate.get())
+        .map_err(|error| format!("audio assets rejected: {error}"))?;
+    prepare_snapshot_with_assets(project.document(), sample_rate, block_frames, assets)
+        .map_err(|error| error.to_string())
 }
 
 fn probe_project(
@@ -834,8 +931,7 @@ fn probe_project(
             return ExitCode::FAILURE;
         }
     };
-    let snapshot = match prepare_snapshot_with_block(project.document(), sample_rate, block_frames)
-    {
+    let snapshot = match prepare_loaded_project(&project, sample_rate, block_frames) {
         Ok(snapshot) => snapshot,
         Err(error) => {
             eprintln!("schedule rejected: {error}");
@@ -903,8 +999,7 @@ fn render_project(
             return ExitCode::FAILURE;
         }
     };
-    let snapshot = match prepare_snapshot_with_block(project.document(), sample_rate, block_frames)
-    {
+    let snapshot = match prepare_loaded_project(&project, sample_rate, block_frames) {
         Ok(snapshot) => snapshot,
         Err(error) => {
             eprintln!("schedule rejected: {error}");
@@ -1069,15 +1164,17 @@ fn print_contracts() {
     println!("project format: experimental v{EXPERIMENTAL_FORMAT_VERSION}");
     println!("musical time: exact rational values (example: {tuplet})");
     println!("pitch: tuning degree, ratio/cents offset, or exact hertz");
-    println!("editor: external text editor with last-valid project watching");
+    println!("editor: external text editor plus local Pattern Editor over one application API");
     println!("scheduler: exact clock mapping rounded once per sample boundary");
-    println!("synth: preallocated polyphonic sine voices with headless probing");
+    println!("engine: preallocated sine and one-shot sampler voices with headless probing");
     println!("output: PipeWire-first stereo playback with JACK fallback");
     println!("transport: play once or loop with atomic stop request");
     println!("live reload: background compile with block/beat/bar/cycle handoff");
     println!("mixer: numeric gain/pan parameters, groups, sends, and delayed feedback");
     println!("automation: additive linear lanes prepared in sample time");
     println!("offline render: atomic stereo WAV export in float32 or pcm16");
+    println!("audio assets: project-local WAV decoded and resampled before audio runtime");
+    println!("materialization: explicit events preserve source IDs and leave generators intact");
     println!("audio input: intentionally outside the product boundary");
     println!("built-in AI: intentionally absent");
 }
@@ -1087,6 +1184,7 @@ mod tests {
     use super::{
         BackendKind, Command, DEFAULT_BLOCK_FRAMES, DEFAULT_MAXIMUM_VOICES,
         DEFAULT_POLL_MILLISECONDS, DEFAULT_SAMPLE_RATE, ReloadPolicy, parse_command,
+        prepare_loaded_project,
     };
     use mcore_domain::ClockId;
     use mcore_render::WavEncoding;
@@ -1107,6 +1205,38 @@ mod tests {
             parse_command(&arguments(&["check"])),
             Ok(Command::Check(PathBuf::from(".")))
         );
+    }
+
+    #[test]
+    fn editor_defaults_to_local_port_and_opens_the_browser() {
+        assert_eq!(
+            parse_command(&arguments(&["editor"])),
+            Ok(Command::Editor {
+                project: PathBuf::from("."),
+                port: 3210,
+                open_browser: true,
+            })
+        );
+    }
+
+    #[test]
+    fn editor_accepts_project_port_and_no_open() {
+        assert_eq!(
+            parse_command(&arguments(&[
+                "editor",
+                "examples/first-pulse",
+                "--port",
+                "4567",
+                "--no-open",
+            ])),
+            Ok(Command::Editor {
+                project: PathBuf::from("examples/first-pulse"),
+                port: 4567,
+                open_browser: false,
+            })
+        );
+        assert!(parse_command(&arguments(&["editor", "--port", "0"])).is_err());
+        assert!(parse_command(&arguments(&["editor", "--no-open", "--no-open"])).is_err());
     }
 
     #[test]
@@ -1338,17 +1468,20 @@ mod tests {
         let project_root =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/first-pulse");
         let project = mcore_project::load_project(project_root).expect("example must load");
-        let snapshot = mcore_scheduler::prepare_snapshot(
-            project.document(),
+        let snapshot = prepare_loaded_project(
+            &project,
             mcore_scheduler::SampleRate::new(48_000).expect("valid sample rate"),
+            DEFAULT_BLOCK_FRAMES,
         )
         .expect("example must schedule");
 
-        assert_eq!(snapshot.notes().len(), 28);
-        assert_eq!(snapshot.first_frame(), Some(8_000));
+        assert_eq!(snapshot.notes().len(), 35);
+        assert_eq!(snapshot.first_frame(), Some(0));
         assert_eq!(snapshot.end_frame(), Some(302_000));
-        assert_eq!(snapshot.notes()[0].start_frame(), 8_000);
-        assert_eq!(snapshot.notes()[0].end_frame(), 16_400);
+        assert_eq!(snapshot.notes()[0].start_frame(), 0);
+        assert_eq!(snapshot.notes()[0].end_frame(), 12_000);
+        assert!(snapshot.notes()[0].sample_asset_index().is_some());
+        assert_eq!(snapshot.assets().assets()[0].frames().len(), 6_000);
         assert!((snapshot.notes()[0].frequency_hz() - 440.0).abs() < 1e-9);
     }
 

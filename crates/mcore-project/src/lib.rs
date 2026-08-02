@@ -153,7 +153,8 @@ mod tests {
             project.document().metadata.id.as_str(),
             "project:first-pulse"
         );
-        assert_eq!(project.document().tracks.len(), 1);
+        assert_eq!(project.document().tracks.len(), 2);
+        assert_eq!(project.document().audio_assets.len(), 1);
         assert!(!project.document().tracks[0].notes().is_empty());
         assert_eq!(project.syntax().comments().count(), 3);
     }

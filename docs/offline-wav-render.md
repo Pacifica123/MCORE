@@ -29,11 +29,11 @@ cargo run -p mcore-cli -- render examples/first-pulse \
 
 ## Один DSP-путь
 
-`mcore-render` получает готовый `ExecutionSnapshot` и запускает обычный
-`SineEngine`. Поэтому офлайн-файл проходит тот же путь:
+`mcore-render` получает готовый `ExecutionSnapshot` и запускает общий
+synth/sampler engine. Поэтому офлайн-файл проходит тот же путь:
 
 ```text
-ProjectDocument -> scheduler -> sine voices -> mixer -> stereo frames -> WAV
+ProjectDocument + prepared assets -> scheduler -> synth/sampler voices -> mixer -> WAV
 ```
 
 Отдельного «упрощённого экспортного синтезатора» нет. Автоматизация, числовая
@@ -120,4 +120,5 @@ float32 file:  2416056 bytes
 - один master-файл, без stem export;
 - без BWF/iXML и других метаданных;
 - без встроенной нормализации и dithering;
-- без импорта аудиофайлов и sampler — это отдельный U08.
+- project-local sampler входит в тот же master-файл; stem export пока
+  отсутствует.

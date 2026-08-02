@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 
@@ -13,6 +14,7 @@ REQUIRED_FILES = (
     "Cargo.lock",
     "README.md",
     "docs/architecture.md",
+    "docs/application-api-and-minimal-editor.md",
     "docs/hot-reload.md",
     "docs/language-v0.md",
     "docs/mixer-automation.md",
@@ -22,10 +24,15 @@ REQUIRED_FILES = (
     "docs/realtime-audio-output.md",
     "docs/realtime-safety.md",
     "docs/roadmap.md",
+    "docs/materialize-generated-music.md",
+    "docs/sampler-and-audio-assets.md",
     "docs/scheduler-and-synth.md",
     "examples/first-pulse/mcore.toml",
+    "examples/first-pulse/assets/glass-hit.wav",
     "examples/first-pulse/score/main.mcore",
+    "tools/check_application_workflow.py",
     "tools/check_offline_render.py",
+    "tools/generate_example_asset.py",
 )
 
 
@@ -73,8 +80,11 @@ def check_example_manifest() -> None:
 def check_workspace_members() -> None:
     workspace = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
     for member in (
+        "crates/mcore-application",
+        "crates/mcore-assets",
         "crates/mcore-audio",
         "crates/mcore-domain",
+        "crates/mcore-editor",
         "crates/mcore-engine",
         "crates/mcore-language",
         "crates/mcore-live",
@@ -113,7 +123,7 @@ def check_hot_reload_contract() -> None:
         "mcore live",
         "--apply block",
         "--apply cycle:five",
-        "`mixer-automation`",
+        "mcore-mixer",
     )
     missing = [fragment for fragment in required_fragments if fragment not in readme]
     if missing:
@@ -143,7 +153,7 @@ def check_mixer_automation_contract() -> None:
         "master, channel, group и aux",
         "feedback-посылы",
         "automation lanes",
-        "Первый выбранный рабочий срез U завершён",
+        "завершил первый выбранный вертикальный срез U",
     )
     missing = [fragment for fragment in required_fragments if fragment not in readme]
     if missing:
@@ -216,19 +226,62 @@ def check_executable_language_example() -> None:
         encoding="utf-8"
     )
     required_fragments = (
+        'audio glass_hit = wav("assets/glass-hit.wav")',
         "tuning nineteen = edo(19",
         "clock five = main.rate(5/7).phase(1/3)",
         "instrument pulse = builtin.sine()",
+        "instrument glass_sampler = builtin.sampler(asset: glass_hit)",
         "bus music = group(output: master",
         "send shimmer-return = shimmer -> music",
         "automation breathe(target: music.gain",
         "automation flicker(target: music.gain",
         "-> glass {",
+        "track sampled-glass(",
         "play cell.repeat(7).stretch(5/4)",
     )
     missing = [fragment for fragment in required_fragments if fragment not in score]
     if missing:
         fail("language example lacks: " + ", ".join(missing))
+
+
+def check_editor_sampler_materialization_contract() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    required_fragments = (
+        "mcore editor",
+        "Pattern Editor",
+        'audio glass_hit = wav("assets/glass-hit.wav")',
+        "естественной скорости",
+        "Materialize",
+    )
+    missing = [fragment for fragment in required_fragments if fragment not in readme]
+    if missing:
+        fail("README lacks U10/U08/U14 contract: " + ", ".join(missing))
+
+    roadmap = (ROOT / "docs/roadmap.md").read_text(encoding="utf-8")
+    for stage in (
+        "application-api-and-minimal-editor",
+        "sampler-and-audio-assets",
+        "materialize-generated-music",
+    ):
+        if stage not in roadmap:
+            fail(f"roadmap omits completed stage {stage}")
+
+    cli_manifest = (ROOT / "crates/mcore-cli/Cargo.toml").read_text(encoding="utf-8")
+    for dependency in ("mcore-application", "mcore-assets", "mcore-editor"):
+        if dependency not in cli_manifest:
+            fail(f"CLI does not expose {dependency}")
+
+    engine_manifest = (ROOT / "crates/mcore-engine/Cargo.toml").read_text(
+        encoding="utf-8"
+    )
+    if "mcore-assets" in engine_manifest:
+        fail("audio decoding must remain outside the realtime engine")
+
+    asset = ROOT / "examples/first-pulse/assets/glass-hit.wav"
+    digest = hashlib.sha256(asset.read_bytes()).hexdigest()
+    expected = "f4a9f246e88324dc9f22a12e963b645bbc6ffd1070f46e25c6f2999ad4b2c105"
+    if digest != expected:
+        fail(f"normative sampler asset changed: {digest}")
 
 
 def main() -> None:
@@ -237,6 +290,7 @@ def main() -> None:
     check_example_manifest()
     check_workspace_members()
     check_executable_language_example()
+    check_editor_sampler_materialization_contract()
     check_realtime_output_contract()
     check_hot_reload_contract()
     check_mixer_automation_contract()

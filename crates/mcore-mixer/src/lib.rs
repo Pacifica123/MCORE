@@ -313,6 +313,7 @@ mod tests {
                 None,
             )],
             tunings: vec![],
+            audio_assets: vec![],
             instruments: vec![],
             buses: vec![
                 Bus::with_mixer(

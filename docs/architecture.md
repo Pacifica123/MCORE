@@ -8,9 +8,13 @@
 flowchart TD
     A["Файлы проекта"] --> B["Парсер и компилятор"]
     B --> C["Единый музыкальный документ"]
+    I["Pattern Editor"] --> J["Application API"]
+    J --> B
+    K["WAV-ассеты"] --> L["Подготовленный каталог"]
     C --> D["Планировщик"]
+    L --> D
     D --> E["Неизменяемый снимок исполнения"]
-    E --> F["Общий synth и mixer DSP"]
+    E --> F["Общий synth / sampler / mixer DSP"]
     F --> G["PipeWire / JACK"]
     F --> H["Offline WAV"]
 ```
@@ -54,7 +58,24 @@ Domain не знает о файлах, TOML, PipeWire, JACK, окнах и ко
 polling-watcher. Поэтому парсер можно использовать отдельно, а файловый слой
 невозможно случайно протащить в domain.
 
-### 3. Compiler и Scheduler
+### 3. Application и Editor
+
+`mcore-application` является единственной границей структурированного
+редактирования. Он принимает команды с revision guard, изменяет CST вместе с
+`ProjectDocument`, хранит undo/redo и публикует файл атомарно. Материализация
+разворачивает вычисленную дорожку в новый независимый блок явных событий;
+исходный генератор при этом не переписывается.
+
+`mcore-editor` — первый клиент этого API. Локальный Pattern Editor показывает
+процедурный результат read-only, разрешает materialize и затем прямое изменение
+или удаление явных событий. HTTP-shell слушает только loopback; браузер не
+получает отдельную модель композиции и не пишет `.mcore` самостоятельно.
+
+### 4. Assets, Compiler и Scheduler
+
+`mcore-assets` проверяет project-local пути, последовательно декодирует mono или
+stereo WAV PCM16/float32 и заранее переводит звук в stereo/sample rate будущего
+снимка. Файлы, декодирование и resampling никогда не входят в callback.
 
 Компилятор разворачивает декларации и функциональные преобразования в
 неизменяемый снимок:
@@ -86,12 +107,12 @@ parent_beat = phase + local_beat / rate
 независимо и округляются к ближайшему сэмплу, половины — от нуля. Движок не
 получает цепочку уже округлённых длительностей, поэтому ошибка не накапливается.
 
-### 4. Engine
+### 5. Engine
 
 `mcore-engine` уже владеет:
 
 - полифоническими голосами;
-- встроенным sine-синтезатором;
+- встроенными sine- и one-shot sampler-голосами;
 - предвыделенным пулом голосов;
 - детерминированным voice stealing;
 - обработкой заранее выделенных stereo-буферов;
@@ -125,7 +146,11 @@ automation по текущему transport frame. Размеры всех runtim
 
 Он не открывает файлы и не разбирает код.
 
-### 5. Live
+Sampler-голос получает только числовой индекс подготовленного stereo-буфера.
+Первый вариант играет ассет на естественной скорости и ограничивает его gate
+ноты; pitch shifting и loop points остаются отдельным расширением.
+
+### 6. Live
 
 `mcore-live` соединяет watcher с transport, не меняя направление зависимостей:
 
@@ -156,7 +181,7 @@ automation по текущему transport frame. Размеры всех runtim
 меняет snapshot ровно на её sample frame. Разбор текста и вычисление
 музыкального расписания при этом уже закончены.
 
-### 6. Backends
+### 7. Backends
 
 PipeWire и JACK реализуют общий `OutputBackend`. Выбор backend не меняет
 музыкальный документ или DSP.
@@ -174,10 +199,10 @@ PipeWire или Rust FFI.
 Оба backend возвращают одну форму числового отчёта. Строки ошибок и печать
 формируются после callback.
 
-### 7. Offline render
+### 8. Offline render
 
-`mcore-render` является обычным клиентом готового `ExecutionSnapshot` и
-`SineEngine`. Он выполняет DSP в вызывающем потоке, interleave stereo и
+`mcore-render` является обычным клиентом готового `ExecutionSnapshot` и общего
+synth/sampler engine. Он выполняет DSP в вызывающем потоке, interleave stereo и
 потоково пишет WAV. Поэтому файловые операции экспорта не попадают в JACK
 callback и не требуют отдельной музыкальной модели.
 
@@ -185,20 +210,22 @@ callback и не требуют отдельной музыкальной мод
 появляется только после успешной записи и `sync_all`. Размер classic RIFF/WAV
 проверяется до синтеза, а весь звук никогда не накапливается в одном `Vec`.
 
-### 8. UI
+### 9. UI
 
-CLI, будущий Wayland GUI и headless render являются клиентами ядра. Ни один UI
-не становится владельцем композиции.
+CLI, локальный Pattern Editor, будущие полные Timeline/Piano Roll и headless
+render являются клиентами ядра. Ни один UI не становится владельцем композиции.
 
 ## Направление зависимостей
 
 ```text
 mcore-cli -> project/language -> domain
+mcore-editor -> application -> project/language -> domain
+mcore-application -> project/language -> domain
 mcore-cli -> headless-backend -> engine -> mixer/scheduler -> domain
 mcore-cli -> audio -> engine -> mixer/scheduler -> domain
-mcore-cli -> live -> project/audio/scheduler -> domain
-mcore-cli -> render -> engine/scheduler -> domain
-future-gui -> application-api -> domain
+mcore-cli -> live -> project/assets/audio/scheduler -> domain
+mcore-cli -> render -> assets/engine/scheduler -> domain
+mcore-scheduler -> assets/domain
 ```
 
 Обратные зависимости запрещены: `domain` не импортирует engine, а engine не
@@ -218,17 +245,21 @@ future-gui -> application-api -> domain
 ## Текущие crate
 
 - `mcore-domain` — музыкальные сущности и инварианты;
+- `mcore-application` — структурированные команды, revision guard, undo/redo,
+  materialize и атомарное source-preserving сохранение;
+- `mcore-assets` — безопасный WAV-каталог, decoder и подготовка sample rate;
 - `mcore-language` — токены, CST, parser, diagnostics и compiler;
 - `mcore-project` — manifest, безопасная загрузка и last-valid watcher;
+- `mcore-editor` — локальный HTTP-shell и первый Pattern Editor;
 - `mcore-scheduler` — clock map, sample schedule, tuning resolution и
   неизменяемый execution snapshot, числовые параметры и подготовленный граф;
 - `mcore-mixer` — предвыделенные шины, маршруты, automation и feedback delay;
-- `mcore-engine` — предвыделенные sine-голоса, mixer runtime и headless
+- `mcore-engine` — предвыделенные sine/sampler-голоса, mixer runtime и headless
   backend;
 - `mcore-audio` — transport, общий output trait, PipeWire/JACK и атомарные
   realtime-счётчики, а также SPSC-обмен снимками;
 - `mcore-live` — worker компиляции, политика границы и last-good поведение;
 - `mcore-render` — потоковый атомарный WAV `float32`/`pcm16` и числовой
   render-report;
-- `mcore-cli` — команды `contracts`, `check`, `live`, `play`, `probe`,
-  `render` и `watch`.
+- `mcore-cli` — команды `contracts`, `check`, `editor`, `live`, `play`,
+  `probe`, `render` и `watch`.

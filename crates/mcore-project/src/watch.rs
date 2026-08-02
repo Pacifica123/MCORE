@@ -112,7 +112,11 @@ fn collect_watched_paths(root: &Path, directory: &Path, depth: usize, paths: &mu
             collect_watched_paths(root, &path, depth + 1, paths);
         } else if file_type.is_file()
             && (path == root.join("mcore.toml")
-                || path.extension().and_then(|extension| extension.to_str()) == Some("mcore"))
+                || path.extension().and_then(|extension| extension.to_str()) == Some("mcore")
+                || path
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("wav")))
         {
             paths.push(path);
         }
