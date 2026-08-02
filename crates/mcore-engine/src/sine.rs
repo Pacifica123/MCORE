@@ -1,3 +1,4 @@
+use mcore_capture::CaptureProcessor;
 use mcore_domain::InstrumentKind;
 use mcore_mixer::{MixerConfigError, MixerRuntime, StereoFrame};
 use mcore_scheduler::ExecutionSnapshot;
@@ -122,6 +123,24 @@ impl SineEngine {
         left: &mut [f32],
         right: &mut [f32],
     ) -> Result<ProcessReport, ProcessError> {
+        self.process_block_inner(left, right, None)
+    }
+
+    pub fn process_block_with_capture(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        capture: &mut CaptureProcessor,
+    ) -> Result<ProcessReport, ProcessError> {
+        self.process_block_inner(left, right, Some(capture))
+    }
+
+    fn process_block_inner(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        mut capture: Option<&mut CaptureProcessor>,
+    ) -> Result<ProcessReport, ProcessError> {
         if left.len() != right.len() {
             return Err(ProcessError::ChannelLengthMismatch {
                 left: left.len(),
@@ -140,12 +159,32 @@ impl SineEngine {
         let mut started_notes = 0u64;
         let mut ended_voices = 0u64;
         let mut feedback_clamps = 0u64;
+        let captured_before = capture
+            .as_deref()
+            .map_or(0, |capture| capture.captured_frames() as u64);
+        let looped_before = capture
+            .as_deref()
+            .map_or(0, CaptureProcessor::looped_frames);
+        let capture_loops_before = capture
+            .as_deref()
+            .map_or(0, CaptureProcessor::completed_loops);
 
         for (left_sample, right_sample) in left.iter_mut().zip(right.iter_mut()) {
             ended_voices += self.release_finished(self.frame);
             started_notes += self.trigger_ready(self.frame);
 
             self.mixer.begin_frame(self.snapshot.mixer(), self.frame);
+            if let Some(capture) = capture.as_deref_mut() {
+                if let Some(frame) = capture.next_loop_frame() {
+                    self.mixer.add_input(
+                        capture.config().return_bus_index(),
+                        StereoFrame {
+                            left: frame.left,
+                            right: frame.right,
+                        },
+                    );
+                }
+            }
             for voice in &mut self.voices {
                 if !voice.active {
                     continue;
@@ -182,7 +221,17 @@ impl SineEngine {
                 };
                 self.mixer.add_input(voice.bus_index, input);
             }
-            let (mixed, mixer_report) = self.mixer.finish_frame(self.snapshot.mixer());
+            let tap_bus = capture
+                .as_deref()
+                .map(|capture| capture.config().source_bus_index());
+            let (mixed, captured, mixer_report) = self
+                .mixer
+                .finish_frame_with_tap(self.snapshot.mixer(), tap_bus);
+            if let Some(capture) = capture.as_deref_mut() {
+                if let Some(captured) = captured {
+                    capture.record_stereo(captured.left, captured.right);
+                }
+            }
             *left_sample = mixed.left;
             *right_sample = mixed.right;
             feedback_clamps += mixer_report.feedback_clamps;
@@ -195,6 +244,18 @@ impl SineEngine {
             ended_voices,
             stolen_voices: self.stolen_voices - stolen_before,
             feedback_clamps,
+            captured_frames: capture
+                .as_deref()
+                .map_or(0, |capture| capture.captured_frames() as u64)
+                .saturating_sub(captured_before),
+            looped_capture_frames: capture
+                .as_deref()
+                .map_or(0, CaptureProcessor::looped_frames)
+                .saturating_sub(looped_before),
+            completed_capture_loops: capture
+                .as_deref()
+                .map_or(0, CaptureProcessor::completed_loops)
+                .saturating_sub(capture_loops_before),
         })
     }
 
@@ -412,6 +473,9 @@ pub struct ProcessReport {
     pub ended_voices: u64,
     pub stolen_voices: u64,
     pub feedback_clamps: u64,
+    pub captured_frames: u64,
+    pub looped_capture_frames: u64,
+    pub completed_capture_loops: u64,
 }
 
 #[cfg(test)]
@@ -488,6 +552,7 @@ mod tests {
                     note("event:third", 11),
                 ],
             )],
+            arrangement: None,
         }
     }
 

@@ -15,6 +15,9 @@ flowchart TD
     L --> D
     D --> E["Неизменяемый снимок исполнения"]
     E --> F["Общий synth / sampler / mixer DSP"]
+    M["Arrangement route"] --> D
+    F --> N["RAM bus capture / loop"]
+    N --> F
     F --> G["PipeWire / JACK"]
     F --> H["Offline WAV"]
 ```
@@ -33,7 +36,8 @@ flowchart TD
 - часы, их темп, размер, относительную скорость и фазу;
 - строи, интервалы и высоты;
 - стабильные ID;
-- ноты, дорожки, инструменты, шины, посылы и automation lanes;
+- ноты, дорожки, инструменты, шины, посылы, automation lanes и конечный
+  arrangement graph;
 - структурную проверку документа.
 
 Domain не знает о файлах, TOML, PipeWire, JACK, окнах и командах терминала.
@@ -83,6 +87,7 @@ stereo WAV PCM16/float32 и заранее переводит звук в stereo
 - разрешает ссылки;
 - проверяет циклы и диапазоны;
 - переводит точные музыкальные позиции в расписание;
+- разрешает выбранный route в конечный список посещений секций;
 - сохраняет точные сетки долей и циклов для hot reload;
 - готовит непрерывные буферы параметров без поиска по строкам во время callback.
 
@@ -92,6 +97,11 @@ stereo WAV PCM16/float32 и заранее переводит звук в stereo
 переводит automation и задержки в sample-time и заранее вычисляет приращение
 фазы и stereo-gain. Исходные дроби в документе не заменяются округлёнными
 значениями.
+
+Если документ содержит arrangement graph, scheduler проверяет его до DSP,
+выбирает `--route`, вычисляет границы каждого посещения секции и
+сдвигает/обрезает локальные ноты. `ExecutionSnapshot` хранит только конечный
+`PreparedArrangement` и уже отсортированные ноты; runtime-условий в нём нет.
 
 Производные часы используют отображение:
 
@@ -150,6 +160,12 @@ Sampler-голос получает только числовой индекс �
 Первый вариант играет ассет на естественной скорости и ограничивает его gate
 ноты; pitch shifting и loop points остаются отдельным расширением.
 
+`mcore-capture` является allocation-stable адаптером внутри DSP-контура. Он
+заранее выделяет capture buffer, получает post-fader tap из `mcore-mixer` и
+после заполнения подаёт очередной frame в числовой индекс return bus. После
+остановки backend возвращает владение буфером обычному потоку: там он может
+быть перемещён в sampler asset и независимо записан как WAV.
+
 ### 6. Live
 
 `mcore-live` соединяет watcher с transport, не меняя направление зависимостей:
@@ -196,7 +212,8 @@ PipeWire или Rust FFI.
 и block size принадлежат JACK-серверу: явно запрошенное несовпадение
 отвергается до построения snapshot.
 
-Оба backend возвращают одну форму числового отчёта. Строки ошибок и печать
+Оба backend возвращают одну форму числового отчёта и, если был включён U15,
+готовый `CapturedBus`. Строки ошибок, sampler-материализация, WAV и печать
 формируются после callback.
 
 ### 8. Offline render
@@ -223,6 +240,7 @@ mcore-editor -> application -> project/language -> domain
 mcore-application -> project/language -> domain
 mcore-cli -> headless-backend -> engine -> mixer/scheduler -> domain
 mcore-cli -> audio -> engine -> mixer/scheduler -> domain
+mcore-cli -> audio -> engine -> capture/assets/domain
 mcore-cli -> live -> project/assets/audio/scheduler -> domain
 mcore-cli -> render -> assets/engine/scheduler -> domain
 mcore-scheduler -> assets/domain
@@ -248,6 +266,8 @@ mcore-scheduler -> assets/domain
 - `mcore-application` — структурированные команды, revision guard, undo/redo,
   materialize и атомарное source-preserving сохранение;
 - `mcore-assets` — безопасный WAV-каталог, decoder и подготовка sample rate;
+- `mcore-capture` — preallocated post-fader bus capture, RAM-loop и
+  off-callback sampler/WAV materialization;
 - `mcore-language` — токены, CST, parser, diagnostics и compiler;
 - `mcore-project` — manifest, безопасная загрузка и last-valid watcher;
 - `mcore-editor` — локальный HTTP-shell и первый Pattern Editor;
@@ -261,5 +281,5 @@ mcore-scheduler -> assets/domain
 - `mcore-live` — worker компиляции, политика границы и last-good поведение;
 - `mcore-render` — потоковый атомарный WAV `float32`/`pcm16` и числовой
   render-report;
-- `mcore-cli` — команды `contracts`, `check`, `editor`, `live`, `play`,
-  `probe`, `render` и `watch`.
+- `mcore-cli` — команды `contracts`, `check`, `capture-loop`, `editor`, `live`,
+  `play`, `probe`, `render` и `watch`.

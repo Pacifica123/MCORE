@@ -1,0 +1,54 @@
+// U11 reference graph: the same source document resolves into two finite routes.
+
+tuning twelve = edo(12, period: 2/1, reference: 440 Hz)
+clock main = tempo(120 bpm) * meter(4/4)
+instrument pulse = builtin.sine()
+
+bus master = master(gain: 3/4, pan: 0)
+bus music = group(output: master, gain: 4/5, pan: 0)
+
+track intro(clock: main, tuning: twelve, instrument: pulse) -> music {
+    play seq(
+        note(0, duration: 1/2, velocity: 3/5),
+        note(7, duration: 1/2, velocity: 3/5),
+        note(12, duration: 1, velocity: 3/5),
+    )
+}
+
+track drive(clock: main, tuning: twelve, instrument: pulse) -> music {
+    play seq(
+        note(0, duration: 1/2),
+        note(4, duration: 1/2),
+        note(7, duration: 1/2),
+        note(11, duration: 1/2),
+    )
+}
+
+track sparse(clock: main, tuning: twelve, instrument: pulse) -> music {
+    play seq(
+        note(-12, duration: 1),
+        rest(duration: 1/2),
+        note(-5, duration: 1/2),
+    )
+}
+
+track ending(clock: main, tuning: twelve, instrument: pulse) -> music {
+    play seq(
+        note(12, duration: 1/2),
+        note(7, duration: 1/2),
+        note(0, duration: 1),
+    )
+}
+
+arrangement form(clock: main, start: intro, default: full) {
+    section intro(duration: 2, tracks: (intro))
+    section drive(duration: 2, tracks: (drive))
+    section sparse(duration: 2, tracks: (sparse))
+    section ending(duration: 2, tracks: (ending))
+
+    transition intro -> drive when full
+    transition intro -> sparse when sparse
+    transition drive -> drive repeat 1
+    transition drive -> ending
+    transition sparse -> ending
+}

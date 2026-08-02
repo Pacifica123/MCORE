@@ -39,6 +39,10 @@ h2 { font-size: 15px; }
 .bus { padding: 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2); }
 .bus-head { display: flex; justify-content: space-between; margin-bottom: 8px; }
 .bus input { width: 100%; accent-color: var(--accent); }
+.graph-node { padding: 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2); }
+.graph-node.start { border-color: var(--accent-2); }
+.graph-tracks, .graph-edge { color: var(--muted); font-size: 11px; }
+.graph-edge { margin-top: 5px; color: #c7a0e8; }
 .editor-pane { min-width: 0; padding: 18px 20px; overflow: hidden; }
 .editor-head { margin-bottom: 14px; }
 .ruler { height: 24px; border: 1px solid var(--line); border-bottom: 0; background: repeating-linear-gradient(90deg, transparent 0, transparent calc(12.5% - 1px), var(--line) calc(12.5% - 1px), var(--line) 12.5%); }

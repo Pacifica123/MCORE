@@ -1,14 +1,17 @@
 use crate::{
-    AutomationDeclaration, BusKindSyntax, ClockDeclaration, ClockDefinition, Declaration,
-    Diagnostic, Expression, InstrumentKindSyntax, ParameterKindSyntax, RationalLiteral,
-    SendDeclaration, SyntaxTree, TextSpan, TrackDeclaration, TrackStatement, Transform,
+    ArrangementDeclaration, ArrangementTransitionKindSyntax, AutomationDeclaration, BusKindSyntax,
+    ClockDeclaration, ClockDefinition, Declaration, Diagnostic, Expression, InstrumentKindSyntax,
+    ParameterKindSyntax, RationalLiteral, SendDeclaration, SyntaxTree, TextSpan, TrackDeclaration,
+    TrackStatement, Transform,
 };
 use mcore_domain::{
-    AudioAsset, AudioAssetId, AutomationId, AutomationLane, AutomationPoint, BipolarValue, Bus,
-    BusId, BusKind, BusSend, Clock, ClockId, ClockRelation, EventId, Frequency, Instrument,
-    InstrumentId, InstrumentKind, Meter, MusicalDuration, MusicalTime, ParameterKind,
-    ParameterTarget, Pitch, ProjectDocument, ProjectMetadata, Rational, SendId, Tempo, TimeUnit,
-    Track, TrackId, Tuning, TuningId, TuningReference, UnitValue,
+    ArrangementGraph, ArrangementId, ArrangementSection, ArrangementTransition,
+    ArrangementTransitionKind, AudioAsset, AudioAssetId, AutomationId, AutomationLane,
+    AutomationPoint, BipolarValue, Bus, BusId, BusKind, BusSend, Clock, ClockId, ClockRelation,
+    EventId, Frequency, Instrument, InstrumentId, InstrumentKind, Meter, MusicalDuration,
+    MusicalTime, ParameterKind, ParameterTarget, Pitch, ProjectDocument, ProjectMetadata, Rational,
+    SectionId, SendId, Tempo, TimeUnit, Track, TrackId, Tuning, TuningId, TuningReference,
+    UnitValue,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -42,6 +45,7 @@ pub fn compile(syntax: &SyntaxTree, metadata: ProjectMetadata) -> CompilationOut
     let sends = compiler.compile_sends(&bus_ids);
     let automation = compiler.compile_automation(&bus_ids, &clock_ids);
     let tracks = compiler.compile_tracks(&clock_ids, &tuning_ids, &instrument_ids, &bus_ids);
+    let arrangement = compiler.compile_arrangement(&clock_ids, &tracks);
 
     let document = ProjectDocument {
         metadata,
@@ -53,6 +57,7 @@ pub fn compile(syntax: &SyntaxTree, metadata: ProjectMetadata) -> CompilationOut
         sends,
         automation,
         tracks,
+        arrangement,
     };
 
     if compiler.diagnostics.is_empty() {
@@ -77,6 +82,208 @@ struct Compiler<'a> {
 }
 
 impl Compiler<'_> {
+    fn compile_arrangement(
+        &mut self,
+        clock_ids: &HashMap<String, ClockId>,
+        tracks: &[Track],
+    ) -> Option<ArrangementGraph> {
+        let declarations = self
+            .syntax
+            .declarations()
+            .iter()
+            .filter_map(|item| {
+                if let Declaration::Arrangement(declaration) = item {
+                    Some(declaration)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        if declarations.len() > 1 {
+            for declaration in declarations.iter().skip(1) {
+                self.error(
+                    declaration.name.span,
+                    "MCL201",
+                    "v0 supports one arrangement graph per project",
+                );
+            }
+            return None;
+        }
+        let declaration = declarations.first().copied()?;
+        self.compile_arrangement_declaration(declaration, clock_ids, tracks)
+    }
+
+    fn compile_arrangement_declaration(
+        &mut self,
+        declaration: &ArrangementDeclaration,
+        clock_ids: &HashMap<String, ClockId>,
+        tracks: &[Track],
+    ) -> Option<ArrangementGraph> {
+        let id = match ArrangementId::parse(format!("arrangement:{}", declaration.name.text)) {
+            Ok(id) => id,
+            Err(error) => {
+                self.error(
+                    declaration.name.span,
+                    "MCL202",
+                    format!("invalid arrangement identifier: {error}"),
+                );
+                return None;
+            }
+        };
+        let clock_name = declaration.clock.as_ref()?;
+        let clock = match clock_ids.get(&clock_name.text) {
+            Some(clock) => clock.clone(),
+            None => {
+                self.error(
+                    clock_name.span,
+                    "MCL205",
+                    format!("unknown arrangement clock {:?}", clock_name.text),
+                );
+                return None;
+            }
+        };
+        let track_ids = tracks
+            .iter()
+            .map(|track| {
+                (
+                    track
+                        .id()
+                        .as_str()
+                        .strip_prefix("track:")
+                        .unwrap_or(track.id().as_str())
+                        .to_owned(),
+                    track.id().clone(),
+                )
+            })
+            .collect::<HashMap<_, _>>();
+
+        let mut section_ids = HashMap::new();
+        for section in &declaration.sections {
+            if section_ids.contains_key(&section.name.text) {
+                self.error(
+                    section.name.span,
+                    "MCL201",
+                    format!("duplicate arrangement section {:?}", section.name.text),
+                );
+                continue;
+            }
+            match SectionId::parse(format!(
+                "section:{}.{}",
+                declaration.name.text, section.name.text
+            )) {
+                Ok(section_id) => {
+                    section_ids.insert(section.name.text.clone(), section_id);
+                }
+                Err(error) => self.error(
+                    section.name.span,
+                    "MCL202",
+                    format!("invalid arrangement section identifier: {error}"),
+                ),
+            }
+        }
+
+        let mut sections = Vec::new();
+        for section in &declaration.sections {
+            let Some(section_id) = section_ids.get(&section.name.text).cloned() else {
+                continue;
+            };
+            let duration_literal = section.duration?;
+            let duration = self.rational(duration_literal)?;
+            if !duration.is_positive() {
+                self.error(
+                    duration_literal.span,
+                    "MCL208",
+                    "arrangement section duration must be positive",
+                );
+                continue;
+            }
+            let mut resolved_tracks = Vec::with_capacity(section.tracks.len());
+            for track in &section.tracks {
+                match track_ids.get(&track.text) {
+                    Some(track_id) => resolved_tracks.push(track_id.clone()),
+                    None => self.error(
+                        track.span,
+                        "MCL205",
+                        format!("unknown arrangement track {:?}", track.text),
+                    ),
+                }
+            }
+            sections.push(ArrangementSection::new(
+                section_id,
+                duration,
+                resolved_tracks,
+            ));
+        }
+
+        let start_name = declaration.start.as_ref()?;
+        let start = match section_ids.get(&start_name.text) {
+            Some(section) => section.clone(),
+            None => {
+                self.error(
+                    start_name.span,
+                    "MCL205",
+                    format!("unknown arrangement start section {:?}", start_name.text),
+                );
+                return None;
+            }
+        };
+        let default_route = declaration.default_route.as_ref()?.text.clone();
+        let mut transitions = Vec::with_capacity(declaration.transitions.len());
+        for transition in &declaration.transitions {
+            let Some(source) = section_ids.get(&transition.source.text).cloned() else {
+                self.error(
+                    transition.source.span,
+                    "MCL205",
+                    format!(
+                        "unknown arrangement transition source {:?}",
+                        transition.source.text
+                    ),
+                );
+                continue;
+            };
+            let Some(destination) = section_ids.get(&transition.destination.text).cloned() else {
+                self.error(
+                    transition.destination.span,
+                    "MCL205",
+                    format!(
+                        "unknown arrangement transition destination {:?}",
+                        transition.destination.text
+                    ),
+                );
+                continue;
+            };
+            let kind = match &transition.kind {
+                ArrangementTransitionKindSyntax::Always => ArrangementTransitionKind::Always,
+                ArrangementTransitionKindSyntax::Route(route) => {
+                    ArrangementTransitionKind::Route(route.text.clone())
+                }
+                ArrangementTransitionKindSyntax::Repeat { times, span } => {
+                    if *times == 0 || *times > MAX_REPEAT_COUNT {
+                        self.error(
+                            *span,
+                            "MCL207",
+                            format!(
+                                "arrangement repeat count must be in 1..={MAX_REPEAT_COUNT}, got {times}"
+                            ),
+                        );
+                        continue;
+                    }
+                    ArrangementTransitionKind::Repeat { times: *times }
+                }
+            };
+            transitions.push(ArrangementTransition::new(source, destination, kind));
+        }
+
+        Some(ArrangementGraph::new(
+            id,
+            clock,
+            start,
+            default_route,
+            sections,
+            transitions,
+        ))
+    }
+
     fn compile_audio_assets(&mut self) -> (Vec<AudioAsset>, HashMap<String, AudioAssetId>) {
         let mut assets = Vec::new();
         let mut ids = HashMap::new();
@@ -1445,6 +1652,22 @@ track notes(clock: main, tuning: edo12, instrument: sine) -> lead {
 }
 "#;
 
+    const CYCLIC_ARRANGEMENT_SCORE: &str = r#"
+tuning edo12 = edo(12, period: 2/1, reference: 440 Hz)
+clock main = tempo(120 bpm) * meter(4/4)
+instrument sine = builtin.sine()
+bus master = master(gain: 1, pan: 0)
+track pulse(clock: main, tuning: edo12, instrument: sine) -> master {
+    play note(0, duration: 1)
+}
+arrangement form(clock: main, start: first, default: full) {
+    section first(duration: 1, tracks: (pulse))
+    section second(duration: 1, tracks: (pulse))
+    transition first -> second
+    transition second -> first
+}
+"#;
+
     fn metadata() -> ProjectMetadata {
         ProjectMetadata::new(
             ProjectId::parse("project:compile-test").expect("valid id"),
@@ -1546,5 +1769,17 @@ track notes(clock: main, tuning: edo12, instrument: sine) -> lead {
             document.automation[1].target()
         );
         assert_eq!(document.sends[1].delay_blocks(), 1);
+    }
+
+    #[test]
+    fn non_repeat_arrangement_cycle_is_rejected_before_scheduling() {
+        let parsed = parse("score/cyclic.mcore", CYCLIC_ARRANGEMENT_SCORE);
+        assert!(parsed.diagnostics.is_empty(), "{:#?}", parsed.diagnostics);
+        let compiled = compile(&parsed.syntax, metadata());
+
+        assert!(compiled.document.is_none());
+        assert!(compiled.diagnostics.iter().any(|diagnostic| {
+            diagnostic.code == "MCL299" && diagnostic.message.contains("cycle")
+        }));
     }
 }

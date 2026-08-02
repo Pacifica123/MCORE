@@ -1,0 +1,6 @@
+format = "mcore-project"
+format_version = 0
+project_id = "project:nonlinear-pulse"
+title = "Nonlinear Pulse"
+entry = "score/main.mcore"
+deterministic_seed = 11015

@@ -12,6 +12,7 @@ mod pipewire_backend;
 mod reload;
 mod renderer;
 
+pub use mcore_capture::{CaptureConfig, CaptureProcessor, CapturedBus};
 pub use reload::{
     AppliedReload, PreparedReload, ReloadBoundary, ReloadConfigError, ReloadPublisher,
     ReloadReceiver, reload_channel,
@@ -175,6 +176,9 @@ pub struct RealtimeCounterSnapshot {
     pub started_notes: u64,
     pub stolen_voices: u64,
     pub feedback_clamps: u64,
+    pub captured_frames: u64,
+    pub looped_capture_frames: u64,
+    pub completed_capture_loops: u64,
     pub completed_loops: u64,
     pub applied_reloads: u64,
     pub boundary_fallbacks: u64,
@@ -190,6 +194,9 @@ pub(crate) struct RealtimeCounters {
     started_notes: AtomicU64,
     stolen_voices: AtomicU64,
     feedback_clamps: AtomicU64,
+    captured_frames: AtomicU64,
+    looped_capture_frames: AtomicU64,
+    completed_capture_loops: AtomicU64,
     completed_loops: AtomicU64,
     applied_reloads: AtomicU64,
     boundary_fallbacks: AtomicU64,
@@ -208,6 +215,12 @@ impl RealtimeCounters {
             .fetch_add(report.stolen_voices, Ordering::Relaxed);
         self.feedback_clamps
             .fetch_add(report.feedback_clamps, Ordering::Relaxed);
+        self.captured_frames
+            .fetch_add(report.captured_frames, Ordering::Relaxed);
+        self.looped_capture_frames
+            .fetch_add(report.looped_capture_frames, Ordering::Relaxed);
+        self.completed_capture_loops
+            .fetch_add(report.completed_capture_loops, Ordering::Relaxed);
         self.completed_loops
             .fetch_add(report.completed_loops, Ordering::Relaxed);
         self.applied_reloads
@@ -240,6 +253,9 @@ impl RealtimeCounters {
             started_notes: self.started_notes.load(Ordering::Relaxed),
             stolen_voices: self.stolen_voices.load(Ordering::Relaxed),
             feedback_clamps: self.feedback_clamps.load(Ordering::Relaxed),
+            captured_frames: self.captured_frames.load(Ordering::Relaxed),
+            looped_capture_frames: self.looped_capture_frames.load(Ordering::Relaxed),
+            completed_capture_loops: self.completed_capture_loops.load(Ordering::Relaxed),
             completed_loops: self.completed_loops.load(Ordering::Relaxed),
             applied_reloads: self.applied_reloads.load(Ordering::Relaxed),
             boundary_fallbacks: self.boundary_fallbacks.load(Ordering::Relaxed),
@@ -247,11 +263,12 @@ impl RealtimeCounters {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PlaybackReport {
     pub output: OutputDescriptor,
     pub counters: RealtimeCounterSnapshot,
     pub stopped: bool,
+    pub captured: Option<CapturedBus>,
 }
 
 #[derive(Debug)]

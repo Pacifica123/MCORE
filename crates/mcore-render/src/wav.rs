@@ -695,6 +695,7 @@ mod tests {
                     BipolarValue::new(Rational::ZERO).expect("valid pan"),
                 )],
             )],
+            arrangement: None,
         };
         Arc::new(
             prepare_snapshot_with_block(

@@ -171,12 +171,13 @@ impl OutputBackend for JackBackend {
             }
         }
 
-        let (_, _, _) = active
-            .deactivate()
-            .map_err(|error| AudioError::BackendFailed {
-                backend: BackendKind::Jack,
-                reason: format!("cannot deactivate realtime client: {error}"),
-            })?;
+        let (_, _, mut process) =
+            active
+                .deactivate()
+                .map_err(|error| AudioError::BackendFailed {
+                    backend: BackendKind::Jack,
+                    reason: format!("cannot deactivate realtime client: {error}"),
+                })?;
         let snapshot = counters.snapshot();
         if geometry_changed.load(Ordering::Acquire) {
             return Err(AudioError::BackendFailed {
@@ -196,11 +197,13 @@ impl OutputBackend for JackBackend {
                 reason: "DSP callback rejected an audio block".to_owned(),
             });
         }
+        let captured = process.renderer.take_completed_capture();
 
         Ok(PlaybackReport {
             output: self.descriptor,
             counters: snapshot,
             stopped: stop.is_stop_requested(),
+            captured,
         })
     }
 }

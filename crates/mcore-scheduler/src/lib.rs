@@ -7,14 +7,17 @@
 
 #![forbid(unsafe_code)]
 
+mod arrangement;
 mod mixer;
 mod pitch;
 mod time;
 
+pub use arrangement::{MAX_ARRANGEMENT_VISITS, PreparedArrangement, PreparedArrangementVisit};
 use mcore_assets::PreparedAssetBank;
 use mcore_domain::{
-    AudioAssetId, AutomationId, BipolarValue, BusId, ClockId, DocumentError, EventId, InstrumentId,
-    InstrumentKind, ProjectDocument, Rational, RationalError, TrackId, UnitValue,
+    ArrangementId, AudioAssetId, AutomationId, BipolarValue, BusId, ClockId, DocumentError,
+    EventId, InstrumentId, InstrumentKind, ProjectDocument, Rational, RationalError, SectionId,
+    TrackId, UnitValue,
 };
 pub use mixer::{
     MAX_AUTOMATION_LANES, MAX_DELAY_FRAMES, MAX_MIXER_BUSES, MAX_MIXER_PARAMETERS,
@@ -80,6 +83,7 @@ pub struct ScheduledNote {
     phase_step_radians: f64,
     left_gain: f32,
     right_gain: f32,
+    arrangement_visit: Option<usize>,
 }
 
 impl ScheduledNote {
@@ -134,6 +138,10 @@ impl ScheduledNote {
     pub const fn right_gain(&self) -> f32 {
         self.right_gain
     }
+
+    pub const fn arrangement_visit(&self) -> Option<usize> {
+        self.arrangement_visit
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -144,6 +152,7 @@ pub struct ExecutionSnapshot {
     clock_boundaries: Vec<ClockBoundaryGrid>,
     mixer: MixerSnapshot,
     assets: PreparedAssetBank,
+    arrangement: Option<PreparedArrangement>,
     first_frame: Option<i64>,
     end_frame: Option<i64>,
 }
@@ -167,6 +176,10 @@ impl ExecutionSnapshot {
 
     pub const fn assets(&self) -> &PreparedAssetBank {
         &self.assets
+    }
+
+    pub const fn arrangement(&self) -> Option<&PreparedArrangement> {
+        self.arrangement.as_ref()
     }
 
     pub const fn first_frame(&self) -> Option<i64> {
@@ -228,6 +241,30 @@ impl ExecutionSnapshot {
             .map_err(ClockBoundaryError::Arithmetic)?;
         time::round_frame(exact).map_err(|_| ClockBoundaryError::OutsideTimeline)
     }
+
+    pub fn clock_duration_frames(
+        &self,
+        clock_id: &ClockId,
+        beats: Rational,
+    ) -> Result<i64, ClockBoundaryError> {
+        if !beats.is_positive() {
+            return Err(ClockBoundaryError::NonPositiveDuration(beats));
+        }
+        let grid = self
+            .clock_boundaries
+            .iter()
+            .find(|grid| &grid.clock_id == clock_id)
+            .ok_or_else(|| ClockBoundaryError::MissingClock(clock_id.clone()))?;
+        let exact = grid
+            .beat_frames
+            .checked_mul(beats)
+            .map_err(ClockBoundaryError::Arithmetic)?;
+        let frames = time::round_frame(exact).map_err(|_| ClockBoundaryError::OutsideTimeline)?;
+        if frames <= 0 {
+            return Err(ClockBoundaryError::OutsideTimeline);
+        }
+        Ok(frames)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -240,6 +277,7 @@ pub enum ClockBoundaryUnit {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ClockBoundaryError {
     MissingClock(ClockId),
+    NonPositiveDuration(Rational),
     Arithmetic(RationalError),
     OutsideTimeline,
 }
@@ -249,6 +287,9 @@ impl fmt::Display for ClockBoundaryError {
         match self {
             Self::MissingClock(clock_id) => {
                 write!(formatter, "execution snapshot has no clock {clock_id}")
+            }
+            Self::NonPositiveDuration(duration) => {
+                write!(formatter, "clock duration must be positive, got {duration}")
             }
             Self::Arithmetic(error) => {
                 write!(
@@ -300,6 +341,16 @@ pub fn prepare_snapshot_with_assets(
     sample_rate: SampleRate,
     block_frames: usize,
     assets: PreparedAssetBank,
+) -> Result<ExecutionSnapshot, ScheduleError> {
+    prepare_snapshot_with_assets_for_route(document, sample_rate, block_frames, assets, None)
+}
+
+pub fn prepare_snapshot_with_assets_for_route(
+    document: &ProjectDocument,
+    sample_rate: SampleRate,
+    block_frames: usize,
+    assets: PreparedAssetBank,
+    route: Option<&str>,
 ) -> Result<ExecutionSnapshot, ScheduleError> {
     document
         .validate()
@@ -413,10 +464,13 @@ pub fn prepare_snapshot_with_assets(
                 phase_step_radians,
                 left_gain,
                 right_gain,
+                arrangement_visit: None,
             });
         }
     }
 
+    let resolved = arrangement::resolve(document, &clocks, scheduled, route)?;
+    let mut scheduled = resolved.notes;
     scheduled.sort_by(|left, right| {
         left.start_frame
             .cmp(&right.start_frame)
@@ -424,7 +478,9 @@ pub fn prepare_snapshot_with_assets(
             .then_with(|| left.event_id.cmp(&right.event_id))
     });
     let first_frame = scheduled.first().map(ScheduledNote::start_frame);
-    let end_frame = scheduled.iter().map(ScheduledNote::end_frame).max();
+    let end_frame = resolved
+        .end_frame
+        .or_else(|| scheduled.iter().map(ScheduledNote::end_frame).max());
 
     Ok(ExecutionSnapshot {
         sample_rate,
@@ -433,6 +489,7 @@ pub fn prepare_snapshot_with_assets(
         clock_boundaries,
         mixer,
         assets,
+        arrangement: resolved.arrangement,
         first_frame,
         end_frame,
     })
@@ -460,6 +517,23 @@ pub enum ScheduleError {
         expected: u32,
         actual: u32,
     },
+    RouteWithoutArrangement(String),
+    UnknownArrangementRoute {
+        arrangement_id: ArrangementId,
+        route: String,
+    },
+    MissingArrangementSection(SectionId),
+    TooManyArrangementVisits {
+        maximum: usize,
+    },
+    ArrangementFrameBoundary {
+        section_id: SectionId,
+        source: FrameBoundaryError,
+    },
+    ArrangementSectionBelowOneFrame {
+        section_id: SectionId,
+    },
+    ArrangementTimelineOverflow,
     MissingBus(BusId),
     MixerLimit {
         resource: &'static str,
@@ -522,6 +596,39 @@ impl fmt::Display for ScheduleError {
                 formatter,
                 "prepared assets use {actual} Hz but the schedule uses {expected} Hz"
             ),
+            Self::RouteWithoutArrangement(route) => write!(
+                formatter,
+                "route {route:?} was selected, but the project has no arrangement graph"
+            ),
+            Self::UnknownArrangementRoute {
+                arrangement_id,
+                route,
+            } => write!(
+                formatter,
+                "arrangement {arrangement_id} has no selectable route {route:?}"
+            ),
+            Self::MissingArrangementSection(section_id) => write!(
+                formatter,
+                "arrangement snapshot references missing section {section_id}"
+            ),
+            Self::TooManyArrangementVisits { maximum } => write!(
+                formatter,
+                "arrangement trajectory exceeds the safety limit of {maximum} section visits"
+            ),
+            Self::ArrangementFrameBoundary { section_id, source } => write!(
+                formatter,
+                "arrangement section {section_id} has an unrepresentable frame duration: {source}"
+            ),
+            Self::ArrangementSectionBelowOneFrame { section_id } => write!(
+                formatter,
+                "arrangement section {section_id} becomes shorter than one sample frame"
+            ),
+            Self::ArrangementTimelineOverflow => {
+                write!(
+                    formatter,
+                    "arrangement trajectory exceeds the i64 frame timeline"
+                )
+            }
             Self::MissingBus(id) => write!(formatter, "cannot schedule missing bus {id}"),
             Self::MixerLimit {
                 resource,
@@ -598,6 +705,7 @@ impl Error for ScheduleError {
             Self::Arithmetic { source, .. } => Some(source),
             Self::FrameBoundary { source, .. } => Some(source),
             Self::AutomationFrameBoundary { source, .. } => Some(source),
+            Self::ArrangementFrameBoundary { source, .. } => Some(source),
             Self::Pitch { source, .. } => Some(source),
             Self::TooManyEvents
             | Self::ZeroBlockSize
@@ -606,6 +714,12 @@ impl Error for ScheduleError {
             | Self::MissingInstrumentAsset(_)
             | Self::MissingPreparedAsset(_)
             | Self::AssetSampleRateMismatch { .. }
+            | Self::RouteWithoutArrangement(_)
+            | Self::UnknownArrangementRoute { .. }
+            | Self::MissingArrangementSection(_)
+            | Self::TooManyArrangementVisits { .. }
+            | Self::ArrangementSectionBelowOneFrame { .. }
+            | Self::ArrangementTimelineOverflow
             | Self::MissingBus(_)
             | Self::MixerLimit { .. }
             | Self::DelaySizeOverflow
@@ -703,6 +817,7 @@ mod tests {
                 bus_id,
                 notes,
             )],
+            arrangement: None,
         }
     }
 

@@ -11,14 +11,13 @@ MCORE не строится как копия FL Studio. Основа проек
 
 ## Текущее состояние
 
-Репозиторий завершил первый выбранный вертикальный срез U, U02
-`offline-wav-render`, а затем одним зависимым срезом закрыл U10, U08 и U14:
-application API с первым Pattern Editor, sampler/audio assets и явную
-материализацию процедурной музыки.
+Репозиторий завершил первый выбранный вертикальный срез U, U02, зависимый срез
+U10 → U08 → U14, а теперь U11 → U15: конечный нелинейный arrangement graph и
+post-fader захват внутренней шины в немедленный RAM-loop.
 
 Уже есть:
 
-- Cargo workspace из тринадцати изолированных слоёв;
+- Cargo workspace из четырнадцати изолированных слоёв;
 - точные сокращённые дроби для времени, темпа и интервалов;
 - независимые музыкальные часы и связи между ними;
 - высота как ступень строя, отношение/центы или частота, а не MIDI `0..127`;
@@ -82,10 +81,18 @@ application API с первым Pattern Editor, sampler/audio assets и явну
   automation, realtime и offline пути;
 - адресуемые `event ... at ... from ... = note(...)` с происхождением;
 - материализация генератора в новый независимый track, графическое изменение и
-  удаление событий.
+  удаление событий;
+- один конечный arrangement graph с секциями, условными переходами и
+  ограниченными повторами;
+- выбор `--route` для play/live/probe/render и заранее развёрнутый список
+  посещений без обхода графа в callback;
+- команда `mcore capture-loop`, post-fader tap master/выбранной bus и
+  немедленный возврат заранее выделенного RAM-буфера в mixer;
+- прямое превращение capture buffer в sampler asset без чтения файла;
+- необязательный атомарный project-local float32 WAV после остановки.
 
-U10, U08 и U14 завершены последовательно поверх одного application API.
-Следующий этап roadmap — `nonlinear-arrangement-graph` (U11).
+U11 и U15 завершены последовательно в одном срезе. Следующий этап roadmap —
+`plugin-hosting` (U12).
 
 ## Быстрая проверка
 
@@ -97,9 +104,11 @@ cargo check --workspace --all-targets
 cargo test --workspace --all-targets
 python3 tools/check_contracts.py
 python3 tools/check_application_workflow.py
+python3 tools/check_arrangement_capture.py
 cargo run -p mcore-cli -- contracts
 cargo run -p mcore-cli -- check examples/first-pulse
 cargo run -p mcore-cli -- probe examples/first-pulse
+cargo run -p mcore-cli -- probe examples/nonlinear-pulse --route full
 cargo run -p mcore-cli -- render examples/first-pulse \
   --output /tmp/mcore-first-pulse.wav
 ```
@@ -120,6 +129,9 @@ Pattern Editor показывает результат процедурных д
 событие можно удалить; Undo/Redo и Save проходят через `mcore-application`.
 Gain шин редактируется тем же API даже до материализации.
 
+Для проекта с arrangement graph тот же API отдаёт секции и переходы. Pattern
+Editor показывает их read-only: браузер не держит вторую модель графа.
+
 ## Sampler и аудиоассеты
 
 Каталог объявляется прямо в `.mcore`, а путь остаётся относительным папке
@@ -135,6 +147,41 @@ instrument glass_sampler = builtin.sampler(asset: glass_hit)
 читает его последовательно, а stereo-буфер и нужный sample rate готовятся в
 обычном потоке до создания `ExecutionSnapshot`. Первый sampler играет ассет
 однократно на естественной скорости; высота ноты пока не меняет скорость.
+
+## Нелинейная аранжировка
+
+`examples/nonlinear-pulse` содержит один конечный graph с двумя явными
+траекториями:
+
+```bash
+cargo run -p mcore-cli -- probe examples/nonlinear-pulse --route full
+cargo run -p mcore-cli -- probe examples/nonlinear-pulse --route sparse
+cargo run -p mcore-cli -- play examples/nonlinear-pulse --route sparse
+```
+
+`full` проходит `intro → drive → drive → ending`, `sparse` —
+`intro → sparse → ending`. Scheduler проверяет ссылки, достижимость, DAG и
+ограниченные self-repeat, затем разворачивает выбранный путь в обычное
+sample-расписание. Callback не интерпретирует условия и не обходит graph.
+
+## Захват шины и live-loop
+
+```bash
+cargo run -p mcore-cli -- capture-loop examples/nonlinear-pulse \
+  --route full \
+  --bus music \
+  --return-bus master \
+  --clock main \
+  --beats 4 \
+  --output captured-loop.wav
+```
+
+Записывается post-fader stereo сигнал только внутренней шины. Буфер целиком
+выделяется до запуска; после последнего capture sample он со следующего sample
+циклически входит в return bus через обычный mixer. Enter останавливает
+transport. Готовый буфер напрямую становится `PreparedAudioAsset`; WAV
+необязателен и записывается атомарно только после остановки. Существующий файл
+требует `--force`.
 
 ## Офлайн-рендер
 
@@ -260,6 +307,7 @@ crates/
   mcore-application/ структурированные edits, history, materialize и save
   mcore-assets/    безопасный WAV-каталог и off-callback resampling
   mcore-audio/     transport, PipeWire/JACK output и realtime-счётчики
+  mcore-capture/   предвыделенный post-fader bus capture и RAM-loop
   mcore-domain/    точная музыкальная модель, не зависящая от UI и аудио
   mcore-editor/    локальный HTTP shell и первый Pattern Editor
   mcore-engine/    предвыделенные synth/sampler-голоса и headless DSP backend
@@ -286,8 +334,11 @@ docs/
   sampler-and-audio-assets.md
   scheduler-and-synth.md
   materialize-generated-music.md
+  nonlinear-arrangement-graph.md
+  bus-capture-and-live-loop.md
 examples/
   first-pulse/     исполняемый нормативный текстовый проект
+  nonlinear-pulse/ две детерминированные траектории U11
 ```
 
 ## Неподвижные границы
@@ -295,7 +346,8 @@ examples/
 - Linux является первой платформой.
 - Проект работает локально, без обязательного аккаунта, сервера и телеметрии.
 - Встроенного ИИ, обученных моделей и функции «сочини за меня» нет.
-- Импорт готовых аудиофайлов реализован; внешний аудиовход не входит в продукт.
+- Импорт готовых аудиофайлов и захват внутренних шин реализованы; внешний
+  аудиовход не входит в продукт.
 - Физические MIDI-контроллеры и CV/Gate не входят в продукт; внутренние MIDI- и
   MPE-представления при этом допустимы.
 - Звуковое ядро не зависит от будущего GUI.

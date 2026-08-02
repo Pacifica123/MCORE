@@ -8,6 +8,7 @@ description = "Allocation-stable built-in synthesis engine and headless backend 
 publish = false
 
 [dependencies]
+mcore-capture = { path = "../mcore-capture" }
 mcore-domain = { path = "../mcore-domain" }
 mcore-mixer = { path = "../mcore-mixer" }
 mcore-scheduler = { path = "../mcore-scheduler" }

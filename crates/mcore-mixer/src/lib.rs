@@ -24,7 +24,7 @@ pub struct StereoFrame {
 }
 
 impl StereoFrame {
-    const ZERO: Self = Self {
+    pub const ZERO: Self = Self {
         left: 0.0,
         right: 0.0,
     };
@@ -122,7 +122,17 @@ impl MixerRuntime {
     }
 
     pub fn finish_frame(&mut self, snapshot: &MixerSnapshot) -> (StereoFrame, MixerFrameReport) {
+        let (output, _, report) = self.finish_frame_with_tap(snapshot, None);
+        (output, report)
+    }
+
+    pub fn finish_frame_with_tap(
+        &mut self,
+        snapshot: &MixerSnapshot,
+        tap_bus: Option<usize>,
+    ) -> (StereoFrame, Option<StereoFrame>, MixerFrameReport) {
         let mut output = StereoFrame::ZERO;
+        let mut tap = None;
         let mut feedback_clamps = 0u64;
 
         for bus_index in snapshot.processing_order() {
@@ -135,6 +145,10 @@ impl MixerRuntime {
                 left: self.bus_frames[*bus_index].left * gain * left_balance,
                 right: self.bus_frames[*bus_index].right * gain * right_balance,
             };
+
+            if tap_bus == Some(*bus_index) {
+                tap = Some(processed);
+            }
 
             if *bus_index == snapshot.master_bus() {
                 output.add(processed);
@@ -167,7 +181,7 @@ impl MixerRuntime {
             }
         }
 
-        (output, MixerFrameReport { feedback_clamps })
+        (output, tap, MixerFrameReport { feedback_clamps })
     }
 }
 
@@ -356,6 +370,7 @@ mod tests {
                 ),
             ],
             tracks: vec![],
+            arrangement: None,
         }
     }
 

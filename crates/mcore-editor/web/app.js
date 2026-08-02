@@ -70,8 +70,32 @@ function render() {
   status(project.dirty ? 'Unsaved changes' : 'Saved', project.dirty);
   renderTracks();
   renderBuses();
+  renderArrangement();
   renderPattern();
   renderInspector();
+}
+
+function renderArrangement() {
+  const graph = state.project.arrangement;
+  const section = byId('arrangement-section');
+  if (!graph) {
+    section.classList.add('hidden');
+    byId('arrangement').replaceChildren();
+    return;
+  }
+  section.classList.remove('hidden');
+  byId('arrangement-route').textContent = `default · ${graph.default_route}`;
+  const outgoing = source => graph.transitions.filter(edge => edge.source_section_id === source);
+  byId('arrangement').replaceChildren(...graph.sections.map(node => {
+    const item = document.createElement('div');
+    item.className = `graph-node${node.id === graph.start_section_id ? ' start' : ''}`;
+    const edges = outgoing(node.id).map(edge => {
+      const condition = edge.route ? `when ${edge.route}` : edge.repeat ? `repeat ${edge.repeat}` : 'always';
+      return `${condition} → ${edge.destination_section_id.replace(/^section:[^.]+\./, '')}`;
+    });
+    item.innerHTML = `<div class="bus-head"><strong>${escapeHtml(node.id.replace(/^section:[^.]+\./, ''))}</strong><span class="badge">${node.duration.numerator}/${node.duration.denominator} beat</span></div><div class="graph-tracks">${node.track_ids.map(id => escapeHtml(id.replace(/^track:/, ''))).join(', ')}</div>${edges.map(edge => `<div class="graph-edge">${escapeHtml(edge)}</div>`).join('')}`;
+    return item;
+  }));
 }
 
 function renderTracks() {

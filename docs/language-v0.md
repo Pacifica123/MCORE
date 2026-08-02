@@ -56,7 +56,7 @@ track glass(clock: five, tuning: nineteen, instrument: pulse) -> glass {
 ```text
 document        = declaration*
 declaration     = audio | tuning | clock | instrument | bus | send | automation
-                  | track
+                  | track | arrangement
 
 audio           = "audio" name "=" "wav" "(" string ")"
 
@@ -109,6 +109,17 @@ rest            = "rest" "(" "duration" ":" rational [","] ")"
 sequence        = "seq" "(" [ expression ("," expression)* [","] ] ")"
 transform       = ".repeat" "(" positive-integer ")"
                   | ".stretch" "(" rational ")"
+
+arrangement     = "arrangement" name "(" arrangement-field
+                  ("," arrangement-field)* [","] ")" "{"
+                  arrangement-statement* "}"
+arrangement-field = "clock" ":" name | "start" ":" name
+                  | "default" ":" name
+arrangement-statement = section | transition
+section         = "section" name "(" "duration" ":" rational ","
+                  "tracks" ":" "(" name ("," name)* [","] ")" ")"
+transition      = "transition" name "->" name
+                  [ "when" name | "repeat" positive-integer ]
 ```
 
 Поля `clock`, `tuning`, `instrument`, а также `duration`, `velocity` и `pan`
@@ -156,6 +167,13 @@ transform       = ".repeat" "(" positive-integer ")"
 - `event name at position from "event:id" = note(...)` создаёт независимое
   адресуемое событие с точной позицией и историей происхождения. Оно не двигает
   последовательный курсор `play`.
+- Один `arrangement` задаёт конечный граф секций. `clock` определяет единицу
+  `duration`, `start` — первую секцию, `default` — маршрут без явного
+  `--route`. Дорожки секции трактуются как локальные паттерны от позиции `0`.
+- `when route` выбирается до scheduling; `repeat N` разрешён только как
+  ограниченный self-переход; переход без суффикса является fallback.
+- Scheduler разворачивает траекторию в sample-time до callback. Ноты,
+  начинающиеся за концом секции, исключаются, пересекающие конец — обрезаются.
 
 Шины, посылы и lanes получают стабильные ID `bus:name`, `send:name` и
 `automation:name`. Процедурные ноты получают детерминированные ID вида
@@ -181,9 +199,13 @@ transform       = ".repeat" "(" positive-integer ")"
 - Мгновенный граф маршрутов обязан быть ациклическим. Цикл разрешён только
   через явно задержанный send с gain меньше `1`.
 - `repeat` конечен: `1..=10000`.
+- Один arrangement содержит конечные секции и нециклические переходы, кроме
+  bounded self-repeat. Подготовленный путь ограничен 10000 посещений и 1000000
+  нот.
 - Одна дорожка после разворачивания содержит не больше 100000 нот.
-- Нет бесконечного `loop`, функций пользователя, рекурсии, условий, случайности,
-  include, Python или Lua.
+- Нет бесконечного языкового `loop`, функций пользователя, рекурсии,
+  вычисляемых runtime-условий, случайности, include, Python или Lua. Метка
+  `when route` — заранее выбранное имя траектории, а не выполняемый код.
 - Язык не читает произвольные файлы, не обращается к сети и не запускает
   команды.
 

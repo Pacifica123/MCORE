@@ -250,6 +250,40 @@ pub struct TrackDeclaration {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArrangementSectionSyntax {
+    pub name: Name,
+    pub duration: Option<RationalLiteral>,
+    pub tracks: Vec<Name>,
+    pub span: TextSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ArrangementTransitionKindSyntax {
+    Always,
+    Route(Name),
+    Repeat { times: u32, span: TextSpan },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArrangementTransitionSyntax {
+    pub source: Name,
+    pub destination: Name,
+    pub kind: ArrangementTransitionKindSyntax,
+    pub span: TextSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArrangementDeclaration {
+    pub name: Name,
+    pub clock: Option<Name>,
+    pub start: Option<Name>,
+    pub default_route: Option<Name>,
+    pub sections: Vec<ArrangementSectionSyntax>,
+    pub transitions: Vec<ArrangementTransitionSyntax>,
+    pub span: TextSpan,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Declaration {
     AudioAsset(AudioAssetDeclaration),
     Tuning(TuningDeclaration),
@@ -259,6 +293,7 @@ pub enum Declaration {
     Send(SendDeclaration),
     Automation(AutomationDeclaration),
     Track(TrackDeclaration),
+    Arrangement(ArrangementDeclaration),
 }
 
 impl Declaration {
@@ -272,6 +307,7 @@ impl Declaration {
             Self::Send(declaration) => declaration.span,
             Self::Automation(declaration) => declaration.span,
             Self::Track(declaration) => declaration.span,
+            Self::Arrangement(declaration) => declaration.span,
         }
     }
 }

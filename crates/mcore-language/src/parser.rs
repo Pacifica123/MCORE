@@ -1,10 +1,12 @@
 use crate::lexer::lex;
 use crate::{
-    AudioAssetDeclaration, AutomationDeclaration, AutomationPointSyntax, BusDeclaration,
-    BusKindSyntax, ClockDeclaration, ClockDefinition, Declaration, Diagnostic, Expression,
-    InstrumentDeclaration, InstrumentKindSyntax, Name, ParameterKindSyntax, ParameterTargetSyntax,
-    RationalLiteral, SendDeclaration, StringLiteral, SyntaxToken, SyntaxTokenKind, SyntaxTree,
-    TextSpan, TrackDeclaration, TrackStatement, Transform, TuningDeclaration,
+    ArrangementDeclaration, ArrangementSectionSyntax, ArrangementTransitionKindSyntax,
+    ArrangementTransitionSyntax, AudioAssetDeclaration, AutomationDeclaration,
+    AutomationPointSyntax, BusDeclaration, BusKindSyntax, ClockDeclaration, ClockDefinition,
+    Declaration, Diagnostic, Expression, InstrumentDeclaration, InstrumentKindSyntax, Name,
+    ParameterKindSyntax, ParameterTargetSyntax, RationalLiteral, SendDeclaration, StringLiteral,
+    SyntaxToken, SyntaxTokenKind, SyntaxTree, TextSpan, TrackDeclaration, TrackStatement,
+    Transform, TuningDeclaration,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -70,10 +72,12 @@ impl Parser<'_> {
                 self.parse_automation().map(Declaration::Automation)
             } else if self.at_keyword("track") {
                 self.parse_track().map(Declaration::Track)
+            } else if self.at_keyword("arrangement") {
+                self.parse_arrangement().map(Declaration::Arrangement)
             } else {
                 self.error_current(
                     "MCL100",
-                    "expected a top-level declaration: audio, tuning, clock, instrument, bus, send, automation, or track",
+                    "expected a top-level declaration: audio, tuning, clock, instrument, bus, send, automation, track, or arrangement",
                 );
                 self.recover_top_level();
                 None
@@ -600,6 +604,257 @@ impl Parser<'_> {
             clock,
             depth,
             points,
+            span: start.cover(end),
+        })
+    }
+
+    fn parse_arrangement(&mut self) -> Option<ArrangementDeclaration> {
+        let start = self.expect_keyword("arrangement")?.span;
+        let name = self.expect_name("expected arrangement name")?;
+        self.expect(
+            SyntaxTokenKind::LeftParenthesis,
+            "expected '(' after arrangement name",
+        )?;
+        let mut clock = None;
+        let mut start_section = None;
+        let mut default_route = None;
+        while !self.at(SyntaxTokenKind::RightParenthesis) && !self.at(SyntaxTokenKind::EndOfFile) {
+            let field = self.expect_name("expected arrangement field name")?;
+            self.expect(
+                SyntaxTokenKind::Colon,
+                "expected ':' after arrangement field",
+            )?;
+            let value = self.expect_name("expected arrangement field value")?;
+            match field.text.as_str() {
+                "clock" => self.set_name_field(&mut clock, field.span, value, "clock"),
+                "start" => self.set_name_field(&mut start_section, field.span, value, "start"),
+                "default" => self.set_name_field(&mut default_route, field.span, value, "default"),
+                unknown => self.error(
+                    field.span,
+                    "MCL103",
+                    format!(
+                        "unknown arrangement field {unknown:?}; expected clock, start, or default"
+                    ),
+                ),
+            }
+            if self.at(SyntaxTokenKind::Comma) {
+                self.bump();
+            } else if !self.at(SyntaxTokenKind::RightParenthesis) {
+                self.error_current("MCL100", "expected ',' between arrangement fields");
+                self.recover_until(&[SyntaxTokenKind::Comma, SyntaxTokenKind::RightParenthesis]);
+                if self.at(SyntaxTokenKind::Comma) {
+                    self.bump();
+                }
+            }
+        }
+        self.expect(
+            SyntaxTokenKind::RightParenthesis,
+            "expected ')' after arrangement fields",
+        )?;
+        self.expect(
+            SyntaxTokenKind::LeftBrace,
+            "expected '{' before arrangement graph",
+        )?;
+
+        let mut sections = Vec::new();
+        let mut transitions = Vec::new();
+        while !self.at(SyntaxTokenKind::RightBrace) && !self.at(SyntaxTokenKind::EndOfFile) {
+            let before = self.cursor;
+            if self.at_keyword("section") {
+                if let Some(section) = self.parse_arrangement_section() {
+                    sections.push(section);
+                }
+            } else if self.at_keyword("transition") {
+                if let Some(transition) = self.parse_arrangement_transition() {
+                    transitions.push(transition);
+                }
+            } else {
+                self.error_current(
+                    "MCL100",
+                    "expected 'section' or 'transition' inside arrangement",
+                );
+                self.recover_arrangement_statement();
+            }
+            if self.cursor == before {
+                self.bump();
+            }
+        }
+        let end = self
+            .expect(
+                SyntaxTokenKind::RightBrace,
+                "expected '}' after arrangement graph",
+            )?
+            .span;
+
+        if clock.is_none() {
+            self.error(
+                name.span,
+                "MCL104",
+                "arrangement is missing required field 'clock'",
+            );
+        }
+        if start_section.is_none() {
+            self.error(
+                name.span,
+                "MCL104",
+                "arrangement is missing required field 'start'",
+            );
+        }
+        if default_route.is_none() {
+            self.error(
+                name.span,
+                "MCL104",
+                "arrangement is missing required field 'default'",
+            );
+        }
+        Some(ArrangementDeclaration {
+            name,
+            clock,
+            start: start_section,
+            default_route,
+            sections,
+            transitions,
+            span: start.cover(end),
+        })
+    }
+
+    fn parse_arrangement_section(&mut self) -> Option<ArrangementSectionSyntax> {
+        let start = self.expect_keyword("section")?.span;
+        let name = self.expect_name("expected section name")?;
+        self.expect(
+            SyntaxTokenKind::LeftParenthesis,
+            "expected '(' after section name",
+        )?;
+        let mut duration = None;
+        let mut tracks = Vec::new();
+        let mut tracks_seen = false;
+        while !self.at(SyntaxTokenKind::RightParenthesis) && !self.at(SyntaxTokenKind::EndOfFile) {
+            let field = self.expect_name("expected section field name")?;
+            self.expect(SyntaxTokenKind::Colon, "expected ':' after section field")?;
+            match field.text.as_str() {
+                "duration" => {
+                    let value = self.parse_rational()?;
+                    self.set_literal_field(&mut duration, field.span, value, "duration");
+                }
+                "tracks" => {
+                    if tracks_seen {
+                        self.error(field.span, "MCL102", "duplicate field 'tracks'");
+                    }
+                    tracks_seen = true;
+                    self.expect(
+                        SyntaxTokenKind::LeftParenthesis,
+                        "expected '(' before section track list",
+                    )?;
+                    while !self.at(SyntaxTokenKind::RightParenthesis)
+                        && !self.at(SyntaxTokenKind::EndOfFile)
+                    {
+                        tracks.push(self.expect_name("expected track name in section")?);
+                        if self.at(SyntaxTokenKind::Comma) {
+                            self.bump();
+                        } else if !self.at(SyntaxTokenKind::RightParenthesis) {
+                            self.error_current("MCL100", "expected ',' between section tracks");
+                            self.recover_until(&[
+                                SyntaxTokenKind::Comma,
+                                SyntaxTokenKind::RightParenthesis,
+                            ]);
+                            if self.at(SyntaxTokenKind::Comma) {
+                                self.bump();
+                            }
+                        }
+                    }
+                    self.expect(
+                        SyntaxTokenKind::RightParenthesis,
+                        "expected ')' after section track list",
+                    )?;
+                }
+                unknown => {
+                    self.error(
+                        field.span,
+                        "MCL103",
+                        format!("unknown section field {unknown:?}; expected duration or tracks"),
+                    );
+                    self.recover_until(&[
+                        SyntaxTokenKind::Comma,
+                        SyntaxTokenKind::RightParenthesis,
+                    ]);
+                }
+            }
+            if self.at(SyntaxTokenKind::Comma) {
+                self.bump();
+            } else if !self.at(SyntaxTokenKind::RightParenthesis) {
+                self.error_current("MCL100", "expected ',' between section fields");
+                self.recover_until(&[SyntaxTokenKind::Comma, SyntaxTokenKind::RightParenthesis]);
+                if self.at(SyntaxTokenKind::Comma) {
+                    self.bump();
+                }
+            }
+        }
+        let end = self
+            .expect(
+                SyntaxTokenKind::RightParenthesis,
+                "expected ')' after section declaration",
+            )?
+            .span;
+        if duration.is_none() {
+            self.error(
+                name.span,
+                "MCL104",
+                "section is missing required field 'duration'",
+            );
+        }
+        if !tracks_seen {
+            self.error(
+                name.span,
+                "MCL104",
+                "section is missing required field 'tracks'",
+            );
+        } else if tracks.is_empty() {
+            self.error(name.span, "MCL104", "section track list must not be empty");
+        }
+        Some(ArrangementSectionSyntax {
+            name,
+            duration,
+            tracks,
+            span: start.cover(end),
+        })
+    }
+
+    fn parse_arrangement_transition(&mut self) -> Option<ArrangementTransitionSyntax> {
+        let start = self.expect_keyword("transition")?.span;
+        let source = self.expect_name("expected transition source section")?;
+        self.expect(
+            SyntaxTokenKind::Arrow,
+            "expected '->' in arrangement transition",
+        )?;
+        let destination = self.expect_name("expected transition destination section")?;
+        let kind = if self.at_keyword("when") {
+            self.bump();
+            ArrangementTransitionKindSyntax::Route(
+                self.expect_name("expected route name after 'when'")?,
+            )
+        } else if self.at_keyword("repeat") {
+            self.bump();
+            let token = self.expect(
+                SyntaxTokenKind::Integer,
+                "expected repeat count after 'repeat'",
+            )?;
+            let times =
+                self.parse_u32_token(&token, "MCL101", "repeat count must fit 1..4294967295")?;
+            if times == 0 {
+                self.error(token.span, "MCL101", "repeat count must be positive");
+            }
+            ArrangementTransitionKindSyntax::Repeat {
+                times,
+                span: token.span,
+            }
+        } else {
+            ArrangementTransitionKindSyntax::Always
+        };
+        let end = self.previous_significant_span().unwrap_or(destination.span);
+        Some(ArrangementTransitionSyntax {
+            source,
+            destination,
+            kind,
             span: start.cover(end),
         })
     }
@@ -1228,6 +1483,7 @@ impl Parser<'_> {
                 || self.at_keyword("send")
                 || self.at_keyword("automation")
                 || self.at_keyword("track")
+                || self.at_keyword("arrangement")
             {
                 break;
             }
@@ -1241,6 +1497,16 @@ impl Parser<'_> {
             && !self.at_keyword("let")
             && !self.at_keyword("play")
             && !self.at_keyword("event")
+        {
+            self.bump();
+        }
+    }
+
+    fn recover_arrangement_statement(&mut self) {
+        while !self.at(SyntaxTokenKind::EndOfFile)
+            && !self.at(SyntaxTokenKind::RightBrace)
+            && !self.at_keyword("section")
+            && !self.at_keyword("transition")
         {
             self.bump();
         }

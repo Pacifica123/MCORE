@@ -35,6 +35,12 @@ cargo run -p mcore-cli -- editor examples/first-pulse --port 4567 --no-open
 - меняет степень или удаляет материализованное событие;
 - вызывает Undo, Redo и Save.
 
+После U11 тот же `ApplicationSnapshot` также содержит read-only arrangement:
+секции, точные длительности, track ID, переходы, default route и bounded
+repeat. Pattern Editor показывает эту структуру в боковой панели. Выбор route
+является параметром запуска DSP, поэтому просмотр графа не создаёт edit-команду
+и не хранит отдельную браузерную модель.
+
 Это ещё не полный Timeline или Piano Roll. Важный результат U10 — уже не
 количество виджетов, а общий путь изменения документа.
 

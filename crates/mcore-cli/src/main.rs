@@ -1,15 +1,19 @@
 use mcore_application::Application;
 use mcore_assets::{AssetCatalog, load_and_prepare};
 use mcore_audio::{
-    BackendKind, OutputRequest, PlaybackMode, RealtimeRenderer, StopToken, open_output,
+    BackendKind, CaptureConfig, CaptureProcessor, OutputRequest, PlaybackMode, RealtimeRenderer,
+    StopToken, open_output,
 };
-use mcore_domain::{EXPERIMENTAL_FORMAT_VERSION, ParameterKind, ProjectDocument, Rational};
+use mcore_domain::{
+    AudioAssetId, BusId, ClockId, EXPERIMENTAL_FORMAT_VERSION, ParameterKind, ProjectDocument,
+    Rational,
+};
 use mcore_editor::{EditorOptions, serve};
 use mcore_engine::{HeadlessBackend, SineEngine};
 use mcore_live::{LiveEvent, LiveSession, LiveStartError, ReloadPolicy};
 use mcore_project::{Diagnostic, LoadedProject, ProjectWatchEvent, ProjectWatcher, load_project};
 use mcore_render::{WavEncoding, WavRenderOptions, render_snapshot_to_wav};
-use mcore_scheduler::{ExecutionSnapshot, SampleRate, prepare_snapshot_with_assets};
+use mcore_scheduler::{ExecutionSnapshot, SampleRate, prepare_snapshot_with_assets_for_route};
 use std::env;
 use std::io;
 use std::path::PathBuf;
@@ -28,6 +32,7 @@ MCORE — Music Computational Orchestration and Rhythmic Engine
 
 Usage:
   mcore check [PROJECT]                 Parse and validate a project folder
+  mcore capture-loop [PROJECT] [OPTIONS] Capture an internal bus and loop it live
   mcore editor [PROJECT] [OPTIONS]      Open the local graphical Pattern Editor
   mcore live [PROJECT] [OPTIONS]        Play and apply external-editor changes
   mcore play [PROJECT] [OPTIONS]        Play through PipeWire or JACK
@@ -39,11 +44,26 @@ Usage:
   mcore --help                          Show this help
 
 Probe options:
+  --route NAME       Select an arrangement trajectory (default: graph default)
   --sample-rate N    Frames per second (default: 48000)
   --block-size N     Headless processing block (default: 256)
   --voices N         Preallocated sine voices (default: 64)
 
+Capture-loop options:
+  --bus NAME         Post-fader source bus (default: master)
+  --return-bus NAME  Bus receiving the in-memory loop (default: master)
+  --clock NAME       Clock used for --beats (default: arrangement/root clock)
+  --beats N[/D]      Capture length in beats (default: 4)
+  --route NAME       Select an arrangement trajectory (default: graph default)
+  --output PATH      Atomically save a project-relative float32 WAV after stop
+  --force            Replace an existing capture WAV
+  --backend NAME     auto, pipewire, or jack (default: auto)
+  --sample-rate N    Requested rate; PipeWire default is 48000
+  --block-size N     Requested block; PipeWire default is 256
+  --voices N         Preallocated sine voices (default: 64)
+
 Render options:
+  --route NAME       Select an arrangement trajectory (default: graph default)
   --output PATH      Output file (default: PROJECT/render.wav)
   --format NAME      float32 or pcm16 (default: float32)
   --sample-rate N    Frames per second (default: 48000)
@@ -53,6 +73,7 @@ Render options:
   --force            Atomically replace an existing WAV
 
 Play options:
+  --route NAME       Select an arrangement trajectory (default: graph default)
   --backend NAME     auto, pipewire, or jack (default: auto)
   --sample-rate N    Requested rate; PipeWire default is 48000
   --block-size N     Requested block; PipeWire default is 256
@@ -60,6 +81,7 @@ Play options:
   --loop             Repeat until Enter is pressed
 
 Live options:
+  --route NAME       Select an arrangement trajectory and keep it on reload
   --backend NAME     auto, pipewire, or jack (default: auto)
   --sample-rate N    Requested rate; PipeWire default is 48000
   --block-size N     Requested block; PipeWire default is 256
@@ -79,6 +101,20 @@ audio device.
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Command {
+    CaptureLoop {
+        project: PathBuf,
+        route: Option<String>,
+        source_bus: String,
+        return_bus: String,
+        clock: Option<String>,
+        beats: Rational,
+        output: Option<PathBuf>,
+        overwrite: bool,
+        backend: BackendKind,
+        sample_rate: Option<u32>,
+        block_frames: Option<usize>,
+        maximum_voices: usize,
+    },
     Check(PathBuf),
     Contracts,
     Editor {
@@ -89,6 +125,7 @@ enum Command {
     Help,
     Live {
         project: PathBuf,
+        route: Option<String>,
         backend: BackendKind,
         sample_rate: Option<u32>,
         block_frames: Option<usize>,
@@ -98,6 +135,7 @@ enum Command {
     },
     Play {
         project: PathBuf,
+        route: Option<String>,
         backend: BackendKind,
         sample_rate: Option<u32>,
         block_frames: Option<usize>,
@@ -106,12 +144,14 @@ enum Command {
     },
     Probe {
         project: PathBuf,
+        route: Option<String>,
         sample_rate: u32,
         block_frames: usize,
         maximum_voices: usize,
     },
     Render {
         project: PathBuf,
+        route: Option<String>,
         output: Option<PathBuf>,
         encoding: WavEncoding,
         sample_rate: u32,
@@ -135,6 +175,7 @@ fn parse_command(arguments: &[String]) -> Result<Command, String> {
         "--help" | "-h" | "help" if arguments.len() == 1 => Ok(Command::Help),
         "--version" | "-V" | "version" if arguments.len() == 1 => Ok(Command::Version),
         "contracts" if arguments.len() == 1 => Ok(Command::Contracts),
+        "capture-loop" => parse_capture_loop(&arguments[1..]),
         "editor" => parse_editor(&arguments[1..]),
         "check" => match arguments.get(1..) {
             Some([]) => Ok(Command::Check(PathBuf::from("."))),
@@ -148,6 +189,136 @@ fn parse_command(arguments: &[String]) -> Result<Command, String> {
         "watch" => parse_watch(&arguments[1..]),
         other => Err(format!("unknown command {other:?}")),
     }
+}
+
+fn parse_capture_loop(arguments: &[String]) -> Result<Command, String> {
+    let mut project = None;
+    let mut route = None;
+    let mut source_bus = "master".to_owned();
+    let mut return_bus = "master".to_owned();
+    let mut source_bus_seen = false;
+    let mut return_bus_seen = false;
+    let mut clock = None;
+    let mut beats = Rational::from_integer(4);
+    let mut beats_seen = false;
+    let mut output = None;
+    let mut overwrite = false;
+    let mut backend = BackendKind::Auto;
+    let mut sample_rate = None;
+    let mut block_frames = None;
+    let mut maximum_voices = DEFAULT_MAXIMUM_VOICES;
+    let mut index = 0;
+
+    while index < arguments.len() {
+        match arguments[index].as_str() {
+            "--route" => {
+                route = Some(parse_name_option(
+                    arguments,
+                    index,
+                    "--route",
+                    route.is_some(),
+                )?);
+                index += 2;
+            }
+            "--bus" => {
+                source_bus = parse_name_option(arguments, index, "--bus", source_bus_seen)?;
+                source_bus_seen = true;
+                index += 2;
+            }
+            "--return-bus" => {
+                return_bus = parse_name_option(arguments, index, "--return-bus", return_bus_seen)?;
+                return_bus_seen = true;
+                index += 2;
+            }
+            "--clock" => {
+                clock = Some(parse_name_option(
+                    arguments,
+                    index,
+                    "--clock",
+                    clock.is_some(),
+                )?);
+                index += 2;
+            }
+            "--beats" => {
+                if beats_seen {
+                    return Err("--beats may only be specified once".to_owned());
+                }
+                let raw = arguments
+                    .get(index + 1)
+                    .ok_or_else(|| "--beats requires N or N/D".to_owned())?;
+                beats = parse_positive_rational(raw, "--beats")?;
+                beats_seen = true;
+                index += 2;
+            }
+            "--output" => {
+                if output.is_some() {
+                    return Err("--output may only be specified once".to_owned());
+                }
+                let raw = arguments
+                    .get(index + 1)
+                    .ok_or_else(|| "--output requires a project-relative WAV path".to_owned())?;
+                output = Some(PathBuf::from(raw));
+                index += 2;
+            }
+            "--force" => {
+                if overwrite {
+                    return Err("--force may only be specified once".to_owned());
+                }
+                overwrite = true;
+                index += 1;
+            }
+            "--backend" => {
+                let raw = arguments
+                    .get(index + 1)
+                    .ok_or_else(|| "--backend requires a name".to_owned())?;
+                backend = raw.parse()?;
+                index += 2;
+            }
+            "--sample-rate" => {
+                sample_rate = Some(parse_positive_option(arguments, index, "--sample-rate")?);
+                index += 2;
+            }
+            "--block-size" => {
+                block_frames = Some(parse_positive_option(arguments, index, "--block-size")?);
+                index += 2;
+            }
+            "--voices" => {
+                maximum_voices = parse_positive_option(arguments, index, "--voices")?;
+                index += 2;
+            }
+            option if option.starts_with('-') => {
+                return Err(format!("unknown capture-loop option {option:?}"));
+            }
+            value if project.is_some() => {
+                return Err(format!(
+                    "capture-loop accepts at most one PROJECT argument; unexpected {value:?}"
+                ));
+            }
+            value => {
+                project = Some(PathBuf::from(value));
+                index += 1;
+            }
+        }
+    }
+
+    if overwrite && output.is_none() {
+        return Err("--force requires --output".to_owned());
+    }
+
+    Ok(Command::CaptureLoop {
+        project: project.unwrap_or_else(|| PathBuf::from(".")),
+        route,
+        source_bus,
+        return_bus,
+        clock,
+        beats,
+        output,
+        overwrite,
+        backend,
+        sample_rate,
+        block_frames,
+        maximum_voices,
+    })
 }
 
 fn parse_editor(arguments: &[String]) -> Result<Command, String> {
@@ -191,6 +362,7 @@ fn parse_editor(arguments: &[String]) -> Result<Command, String> {
 
 fn parse_live(arguments: &[String]) -> Result<Command, String> {
     let mut project = None;
+    let mut route = None;
     let mut backend = BackendKind::Auto;
     let mut sample_rate = None;
     let mut block_frames = None;
@@ -201,6 +373,15 @@ fn parse_live(arguments: &[String]) -> Result<Command, String> {
 
     while index < arguments.len() {
         match arguments[index].as_str() {
+            "--route" => {
+                route = Some(parse_name_option(
+                    arguments,
+                    index,
+                    "--route",
+                    route.is_some(),
+                )?);
+                index += 2;
+            }
             "--backend" => {
                 let raw = arguments
                     .get(index + 1)
@@ -248,6 +429,7 @@ fn parse_live(arguments: &[String]) -> Result<Command, String> {
 
     Ok(Command::Live {
         project: project.unwrap_or_else(|| PathBuf::from(".")),
+        route,
         backend,
         sample_rate,
         block_frames,
@@ -259,6 +441,7 @@ fn parse_live(arguments: &[String]) -> Result<Command, String> {
 
 fn parse_play(arguments: &[String]) -> Result<Command, String> {
     let mut project = None;
+    let mut route = None;
     let mut backend = BackendKind::Auto;
     let mut sample_rate = None;
     let mut block_frames = None;
@@ -268,6 +451,15 @@ fn parse_play(arguments: &[String]) -> Result<Command, String> {
 
     while index < arguments.len() {
         match arguments[index].as_str() {
+            "--route" => {
+                route = Some(parse_name_option(
+                    arguments,
+                    index,
+                    "--route",
+                    route.is_some(),
+                )?);
+                index += 2;
+            }
             "--backend" => {
                 let raw = arguments
                     .get(index + 1)
@@ -311,6 +503,7 @@ fn parse_play(arguments: &[String]) -> Result<Command, String> {
 
     Ok(Command::Play {
         project: project.unwrap_or_else(|| PathBuf::from(".")),
+        route,
         backend,
         sample_rate,
         block_frames,
@@ -321,6 +514,7 @@ fn parse_play(arguments: &[String]) -> Result<Command, String> {
 
 fn parse_probe(arguments: &[String]) -> Result<Command, String> {
     let mut project = None;
+    let mut route = None;
     let mut sample_rate = DEFAULT_SAMPLE_RATE;
     let mut block_frames = DEFAULT_BLOCK_FRAMES;
     let mut maximum_voices = DEFAULT_MAXIMUM_VOICES;
@@ -328,6 +522,15 @@ fn parse_probe(arguments: &[String]) -> Result<Command, String> {
 
     while index < arguments.len() {
         match arguments[index].as_str() {
+            "--route" => {
+                route = Some(parse_name_option(
+                    arguments,
+                    index,
+                    "--route",
+                    route.is_some(),
+                )?);
+                index += 2;
+            }
             "--sample-rate" => {
                 sample_rate = parse_positive_option(arguments, index, "--sample-rate")?;
                 index += 2;
@@ -357,6 +560,7 @@ fn parse_probe(arguments: &[String]) -> Result<Command, String> {
 
     Ok(Command::Probe {
         project: project.unwrap_or_else(|| PathBuf::from(".")),
+        route,
         sample_rate,
         block_frames,
         maximum_voices,
@@ -365,6 +569,7 @@ fn parse_probe(arguments: &[String]) -> Result<Command, String> {
 
 fn parse_render(arguments: &[String]) -> Result<Command, String> {
     let mut project = None;
+    let mut route = None;
     let mut output = None;
     let mut encoding = WavEncoding::Float32;
     let mut sample_rate = DEFAULT_SAMPLE_RATE;
@@ -376,6 +581,15 @@ fn parse_render(arguments: &[String]) -> Result<Command, String> {
 
     while index < arguments.len() {
         match arguments[index].as_str() {
+            "--route" => {
+                route = Some(parse_name_option(
+                    arguments,
+                    index,
+                    "--route",
+                    route.is_some(),
+                )?);
+                index += 2;
+            }
             "--output" => {
                 let raw = arguments
                     .get(index + 1)
@@ -435,6 +649,7 @@ fn parse_render(arguments: &[String]) -> Result<Command, String> {
 
     Ok(Command::Render {
         project: project.unwrap_or_else(|| PathBuf::from(".")),
+        route,
         output,
         encoding,
         sample_rate,
@@ -456,6 +671,49 @@ where
         .parse::<T>()
         .map_err(|_| format!("invalid {option} value {raw:?}"))?;
     if value == T::default() {
+        return Err(format!("{option} must be positive"));
+    }
+    Ok(value)
+}
+
+fn parse_name_option(
+    arguments: &[String],
+    index: usize,
+    option: &str,
+    duplicate: bool,
+) -> Result<String, String> {
+    if duplicate {
+        return Err(format!("{option} may only be specified once"));
+    }
+    let value = arguments
+        .get(index + 1)
+        .ok_or_else(|| format!("{option} requires a name"))?;
+    if value.is_empty() || value.starts_with('-') {
+        return Err(format!("{option} requires a name"));
+    }
+    Ok(value.clone())
+}
+
+fn parse_positive_rational(raw: &str, option: &str) -> Result<Rational, String> {
+    let value = if let Some((numerator, denominator)) = raw.split_once('/') {
+        if denominator.contains('/') {
+            return Err(format!("invalid {option} value {raw:?}"));
+        }
+        let numerator = numerator
+            .parse::<i64>()
+            .map_err(|_| format!("invalid {option} value {raw:?}"))?;
+        let denominator = denominator
+            .parse::<u64>()
+            .map_err(|_| format!("invalid {option} value {raw:?}"))?;
+        Rational::new(numerator, denominator)
+            .map_err(|_| format!("invalid {option} value {raw:?}"))?
+    } else {
+        let integer = raw
+            .parse::<i64>()
+            .map_err(|_| format!("invalid {option} value {raw:?}"))?;
+        Rational::from_integer(integer)
+    };
+    if !value.is_positive() {
         return Err(format!("{option} must be positive"));
     }
     Ok(value)
@@ -507,6 +765,35 @@ fn main() -> ExitCode {
         Command::Help => print!("{HELP}"),
         Command::Version => println!("mcore {}", env!("CARGO_PKG_VERSION")),
         Command::Contracts => print_contracts(),
+        Command::CaptureLoop {
+            project,
+            route,
+            source_bus,
+            return_bus,
+            clock,
+            beats,
+            output,
+            overwrite,
+            backend,
+            sample_rate,
+            block_frames,
+            maximum_voices,
+        } => {
+            return capture_loop_project(
+                project,
+                route,
+                source_bus,
+                return_bus,
+                clock,
+                beats,
+                output,
+                overwrite,
+                backend,
+                sample_rate,
+                block_frames,
+                maximum_voices,
+            );
+        }
         Command::Check(project) => return check_project(project),
         Command::Editor {
             project,
@@ -515,6 +802,7 @@ fn main() -> ExitCode {
         } => return editor_project(project, port, open_browser),
         Command::Live {
             project,
+            route,
             backend,
             sample_rate,
             block_frames,
@@ -524,6 +812,7 @@ fn main() -> ExitCode {
         } => {
             return live_project(
                 project,
+                route,
                 backend,
                 sample_rate,
                 block_frames,
@@ -534,6 +823,7 @@ fn main() -> ExitCode {
         }
         Command::Play {
             project,
+            route,
             backend,
             sample_rate,
             block_frames,
@@ -542,6 +832,7 @@ fn main() -> ExitCode {
         } => {
             return play_project(
                 project,
+                route,
                 backend,
                 sample_rate,
                 block_frames,
@@ -551,14 +842,16 @@ fn main() -> ExitCode {
         }
         Command::Probe {
             project,
+            route,
             sample_rate,
             block_frames,
             maximum_voices,
         } => {
-            return probe_project(project, sample_rate, block_frames, maximum_voices);
+            return probe_project(project, route, sample_rate, block_frames, maximum_voices);
         }
         Command::Render {
             project,
+            route,
             output,
             encoding,
             sample_rate,
@@ -569,6 +862,7 @@ fn main() -> ExitCode {
         } => {
             return render_project(
                 project,
+                route,
                 output,
                 encoding,
                 sample_rate,
@@ -581,6 +875,239 @@ fn main() -> ExitCode {
         Command::Watch { project, poll_ms } => return watch_project(project, poll_ms),
     }
     ExitCode::SUCCESS
+}
+
+#[allow(clippy::too_many_arguments)]
+fn capture_loop_project(
+    project_root: PathBuf,
+    route: Option<String>,
+    source_bus: String,
+    return_bus: String,
+    clock: Option<String>,
+    beats: Rational,
+    output_path: Option<PathBuf>,
+    overwrite: bool,
+    backend: BackendKind,
+    requested_sample_rate: Option<u32>,
+    requested_block_frames: Option<usize>,
+    maximum_voices: usize,
+) -> ExitCode {
+    let project = match load_project(&project_root) {
+        Ok(project) => project,
+        Err(diagnostics) => {
+            print_diagnostics(&diagnostics);
+            return ExitCode::FAILURE;
+        }
+    };
+    let request = match OutputRequest::new(backend, requested_sample_rate, requested_block_frames) {
+        Ok(request) => request,
+        Err(error) => {
+            eprintln!("invalid output configuration: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let output = match open_output(request) {
+        Ok(output) => output,
+        Err(error) => {
+            eprintln!("cannot open audio output: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let descriptor = output.descriptor();
+    let sample_rate = match SampleRate::new(descriptor.sample_rate) {
+        Ok(sample_rate) => sample_rate,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let snapshot = match prepare_loaded_project(
+        &project,
+        sample_rate,
+        descriptor.block_frames,
+        route.as_deref(),
+    ) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            eprintln!("schedule rejected: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let source_bus = match parse_bus_id(&source_bus) {
+        Ok(bus) => bus,
+        Err(error) => {
+            eprintln!("invalid --bus: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let return_bus = match parse_bus_id(&return_bus) {
+        Ok(bus) => bus,
+        Err(error) => {
+            eprintln!("invalid --return-bus: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let source_bus_index = match snapshot.mixer().bus_index(&source_bus) {
+        Some(index) => index,
+        None => {
+            eprintln!("capture source bus {source_bus} does not exist");
+            return ExitCode::FAILURE;
+        }
+    };
+    let return_bus_index = match snapshot.mixer().bus_index(&return_bus) {
+        Some(index) => index,
+        None => {
+            eprintln!("capture return bus {return_bus} does not exist");
+            return ExitCode::FAILURE;
+        }
+    };
+    let clock_id = match resolve_capture_clock(project.document(), clock.as_deref()) {
+        Ok(clock) => clock,
+        Err(error) => {
+            eprintln!("invalid capture clock: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let capture_frames = match snapshot.clock_duration_frames(&clock_id, beats) {
+        Ok(frames) => match usize::try_from(frames) {
+            Ok(frames) => frames,
+            Err(_) => {
+                eprintln!("capture length does not fit this platform");
+                return ExitCode::FAILURE;
+            }
+        },
+        Err(error) => {
+            eprintln!("cannot resolve capture length: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let capture = match CaptureConfig::new(
+        source_bus.clone(),
+        source_bus_index,
+        return_bus.clone(),
+        return_bus_index,
+        descriptor.sample_rate,
+        capture_frames,
+        snapshot.mixer().buses().len(),
+    ) {
+        Ok(config) => CaptureProcessor::new(config),
+        Err(error) => {
+            eprintln!("invalid capture configuration: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    print_schedule_summary(project.document(), &snapshot);
+    let engine = match SineEngine::new(Arc::new(snapshot), maximum_voices) {
+        Ok(engine) => engine,
+        Err(error) => {
+            eprintln!("cannot create synth engine: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let renderer = match RealtimeRenderer::with_capture(engine, PlaybackMode::Loop, capture) {
+        Ok(renderer) => renderer,
+        Err(error) => {
+            eprintln!("cannot create capture transport: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let stop = StopToken::new();
+    println!(
+        "CAPTURE {} from {} for {} beat(s) / {} frame(s), return to {} via {}",
+        project.document().metadata.title,
+        source_bus,
+        beats,
+        capture_frames,
+        return_bus,
+        descriptor.backend
+    );
+    println!(
+        "capture starts now; its RAM loop joins the return bus immediately; press Enter to stop"
+    );
+    arm_enter_stop(stop.clone());
+    let report = match output.play(renderer, stop) {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("capture playback failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let Some(captured) = report.captured else {
+        eprintln!(
+            "capture stopped before all {capture_frames} frames were recorded (recorded {})",
+            report.counters.captured_frames
+        );
+        return ExitCode::FAILURE;
+    };
+    if let Some(relative_path) = output_path {
+        match captured.write_project_wav(project.root(), &relative_path, overwrite) {
+            Ok(path) => println!("CAPTURE WAV {}", path.display()),
+            Err(error) => {
+                eprintln!("cannot save captured loop: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    let checksum = captured.checksum();
+    let frame_count = captured.frames().len();
+    let prepared = match captured.into_prepared_asset(
+        AudioAssetId::parse("asset:captured-loop").expect("fixed capture asset id"),
+    ) {
+        Ok(asset) => asset,
+        Err(error) => {
+            eprintln!("cannot materialize captured sampler asset: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "LOOP {} frame(s), played {} returned frame(s) / {} complete loop(s), sampler {} ready in memory, checksum {:016x}",
+        frame_count,
+        report.counters.looped_capture_frames,
+        report.counters.completed_capture_loops,
+        prepared.id(),
+        checksum
+    );
+    ExitCode::SUCCESS
+}
+
+fn parse_bus_id(raw: &str) -> Result<BusId, mcore_domain::IdError> {
+    if raw.starts_with("bus:") {
+        BusId::parse(raw)
+    } else {
+        BusId::parse(format!("bus:{raw}"))
+    }
+}
+
+fn parse_clock_id(raw: &str) -> Result<ClockId, mcore_domain::IdError> {
+    if raw.starts_with("clock:") {
+        ClockId::parse(raw)
+    } else {
+        ClockId::parse(format!("clock:{raw}"))
+    }
+}
+
+fn resolve_capture_clock(document: &ProjectDocument, raw: Option<&str>) -> Result<ClockId, String> {
+    if let Some(raw) = raw {
+        let clock = parse_clock_id(raw).map_err(|error| error.to_string())?;
+        if document
+            .clocks
+            .iter()
+            .any(|candidate| candidate.id() == &clock)
+        {
+            return Ok(clock);
+        }
+        return Err(format!("clock {clock} does not exist"));
+    }
+    if let Some(arrangement) = &document.arrangement {
+        return Ok(arrangement.clock().clone());
+    }
+    document
+        .clocks
+        .iter()
+        .find(|clock| clock.relation().is_none())
+        .or_else(|| document.clocks.first())
+        .map(|clock| clock.id().clone())
+        .ok_or_else(|| "project has no clocks".to_owned())
 }
 
 fn editor_project(project: PathBuf, port: u16, open_browser: bool) -> ExitCode {
@@ -609,8 +1136,10 @@ fn editor_project(project: PathBuf, port: u16, open_browser: bool) -> ExitCode {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn live_project(
     project: PathBuf,
+    route: Option<String>,
     backend: BackendKind,
     requested_sample_rate: Option<u32>,
     requested_block_frames: Option<usize>,
@@ -645,6 +1174,7 @@ fn live_project(
         &project,
         sample_rate,
         descriptor.block_frames,
+        route.clone(),
         policy,
         Duration::from_millis(poll_ms),
         stop.clone(),
@@ -777,6 +1307,7 @@ fn log_live_events(events: std::sync::mpsc::Receiver<LiveEvent>) {
 
 fn play_project(
     project: PathBuf,
+    route: Option<String>,
     backend: BackendKind,
     requested_sample_rate: Option<u32>,
     requested_block_frames: Option<usize>,
@@ -812,7 +1343,12 @@ fn play_project(
             return ExitCode::FAILURE;
         }
     };
-    let snapshot = match prepare_loaded_project(&project, sample_rate, descriptor.block_frames) {
+    let snapshot = match prepare_loaded_project(
+        &project,
+        sample_rate,
+        descriptor.block_frames,
+        route.as_deref(),
+    ) {
         Ok(snapshot) => snapshot,
         Err(error) => {
             eprintln!("schedule rejected: {error}");
@@ -904,15 +1440,23 @@ fn prepare_loaded_project(
     project: &LoadedProject,
     sample_rate: SampleRate,
     block_frames: usize,
+    route: Option<&str>,
 ) -> Result<ExecutionSnapshot, String> {
     let assets = load_and_prepare(project.root(), project.document(), sample_rate.get())
         .map_err(|error| format!("audio assets rejected: {error}"))?;
-    prepare_snapshot_with_assets(project.document(), sample_rate, block_frames, assets)
-        .map_err(|error| error.to_string())
+    prepare_snapshot_with_assets_for_route(
+        project.document(),
+        sample_rate,
+        block_frames,
+        assets,
+        route,
+    )
+    .map_err(|error| error.to_string())
 }
 
 fn probe_project(
     project: PathBuf,
+    route: Option<String>,
     sample_rate: u32,
     block_frames: usize,
     maximum_voices: usize,
@@ -931,13 +1475,14 @@ fn probe_project(
             return ExitCode::FAILURE;
         }
     };
-    let snapshot = match prepare_loaded_project(&project, sample_rate, block_frames) {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            eprintln!("schedule rejected: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let snapshot =
+        match prepare_loaded_project(&project, sample_rate, block_frames, route.as_deref()) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                eprintln!("schedule rejected: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
     print_schedule_summary(project.document(), &snapshot);
 
     let mut engine = match SineEngine::new(Arc::new(snapshot), maximum_voices) {
@@ -977,6 +1522,7 @@ fn probe_project(
 #[allow(clippy::too_many_arguments)]
 fn render_project(
     project_root: PathBuf,
+    route: Option<String>,
     output: Option<PathBuf>,
     encoding: WavEncoding,
     sample_rate: u32,
@@ -999,13 +1545,14 @@ fn render_project(
             return ExitCode::FAILURE;
         }
     };
-    let snapshot = match prepare_loaded_project(&project, sample_rate, block_frames) {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            eprintln!("schedule rejected: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let snapshot =
+        match prepare_loaded_project(&project, sample_rate, block_frames, route.as_deref()) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                eprintln!("schedule rejected: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
     print_schedule_summary(project.document(), &snapshot);
 
     let output = output.unwrap_or_else(|| project_root.join("render.wav"));
@@ -1067,6 +1614,23 @@ fn print_schedule_summary(document: &ProjectDocument, snapshot: &ExecutionSnapsh
         snapshot.mixer().automation().len(),
         snapshot.mixer().total_delay_frames()
     );
+    if let Some(arrangement) = snapshot.arrangement() {
+        println!(
+            "ARRANGEMENT {} route {:?}, {} section visit(s)",
+            arrangement.id(),
+            arrangement.route(),
+            arrangement.visits().len()
+        );
+        for visit in arrangement.visits() {
+            println!(
+                "  #{} {}: {}..{}",
+                visit.visit_index(),
+                visit.section_id(),
+                visit.start_frame(),
+                visit.end_frame()
+            );
+        }
+    }
     for parameter in snapshot.mixer().parameters() {
         let kind = match parameter.kind() {
             ParameterKind::Gain => "gain",
@@ -1175,6 +1739,8 @@ fn print_contracts() {
     println!("offline render: atomic stereo WAV export in float32 or pcm16");
     println!("audio assets: project-local WAV decoded and resampled before audio runtime");
     println!("materialization: explicit events preserve source IDs and leave generators intact");
+    println!("arrangement: one finite validated graph resolved before the audio callback");
+    println!("bus capture: preallocated post-fader RAM loop with off-callback WAV publication");
     println!("audio input: intentionally outside the product boundary");
     println!("built-in AI: intentionally absent");
 }
@@ -1183,7 +1749,7 @@ fn print_contracts() {
 mod tests {
     use super::{
         BackendKind, Command, DEFAULT_BLOCK_FRAMES, DEFAULT_MAXIMUM_VOICES,
-        DEFAULT_POLL_MILLISECONDS, DEFAULT_SAMPLE_RATE, ReloadPolicy, parse_command,
+        DEFAULT_POLL_MILLISECONDS, DEFAULT_SAMPLE_RATE, Rational, ReloadPolicy, parse_command,
         prepare_loaded_project,
     };
     use mcore_domain::ClockId;
@@ -1240,6 +1806,64 @@ mod tests {
     }
 
     #[test]
+    fn capture_loop_parses_bus_clock_length_route_and_safe_output_intent() {
+        assert_eq!(
+            parse_command(&arguments(&[
+                "capture-loop",
+                "examples/nonlinear-pulse",
+                "--bus",
+                "music",
+                "--return-bus",
+                "master",
+                "--clock",
+                "main",
+                "--beats",
+                "3/2",
+                "--route",
+                "sparse",
+                "--output",
+                "captured-loop.wav",
+                "--force",
+                "--backend",
+                "pipewire",
+                "--sample-rate",
+                "48000",
+                "--block-size",
+                "128",
+                "--voices",
+                "32",
+            ])),
+            Ok(Command::CaptureLoop {
+                project: PathBuf::from("examples/nonlinear-pulse"),
+                route: Some("sparse".to_owned()),
+                source_bus: "music".to_owned(),
+                return_bus: "master".to_owned(),
+                clock: Some("main".to_owned()),
+                beats: Rational::new(3, 2).expect("fraction"),
+                output: Some(PathBuf::from("captured-loop.wav")),
+                overwrite: true,
+                backend: BackendKind::PipeWire,
+                sample_rate: Some(48_000),
+                block_frames: Some(128),
+                maximum_voices: 32,
+            })
+        );
+        assert!(parse_command(&arguments(&["capture-loop", "--beats", "0"])).is_err());
+        assert!(parse_command(&arguments(&["capture-loop", "--beats", "1/0"])).is_err());
+        assert!(parse_command(&arguments(&["capture-loop", "--force"])).is_err());
+        assert!(
+            parse_command(&arguments(&[
+                "capture-loop",
+                "--beats",
+                "1",
+                "--beats",
+                "2",
+            ]))
+            .is_err()
+        );
+    }
+
+    #[test]
     fn watch_accepts_project_and_poll_interval() {
         assert_eq!(
             parse_command(&arguments(&[
@@ -1272,6 +1896,7 @@ mod tests {
             parse_command(&arguments(&["probe", "examples/first-pulse"])),
             Ok(Command::Probe {
                 project: PathBuf::from("examples/first-pulse"),
+                route: None,
                 sample_rate: DEFAULT_SAMPLE_RATE,
                 block_frames: DEFAULT_BLOCK_FRAMES,
                 maximum_voices: DEFAULT_MAXIMUM_VOICES,
@@ -1285,6 +1910,7 @@ mod tests {
             parse_command(&arguments(&["play", "examples/first-pulse"])),
             Ok(Command::Play {
                 project: PathBuf::from("examples/first-pulse"),
+                route: None,
                 backend: BackendKind::Auto,
                 sample_rate: None,
                 block_frames: None,
@@ -1307,10 +1933,13 @@ mod tests {
                 "512",
                 "--voices",
                 "31",
+                "--route",
+                "full",
                 "--loop"
             ])),
             Ok(Command::Play {
                 project: PathBuf::from("."),
+                route: Some("full".to_owned()),
                 backend: BackendKind::Jack,
                 sample_rate: Some(48_000),
                 block_frames: Some(512),
@@ -1326,6 +1955,7 @@ mod tests {
             parse_command(&arguments(&["live", "examples/first-pulse"])),
             Ok(Command::Live {
                 project: PathBuf::from("examples/first-pulse"),
+                route: None,
                 backend: BackendKind::Auto,
                 sample_rate: None,
                 block_frames: None,
@@ -1353,10 +1983,13 @@ mod tests {
                 "50",
                 "--apply",
                 "cycle:five",
+                "--route",
+                "full",
                 "examples/first-pulse",
             ])),
             Ok(Command::Live {
                 project: PathBuf::from("examples/first-pulse"),
+                route: Some("full".to_owned()),
                 backend: BackendKind::PipeWire,
                 sample_rate: Some(44_100),
                 block_frames: Some(128),
@@ -1390,6 +2023,7 @@ mod tests {
             ])),
             Ok(Command::Probe {
                 project: PathBuf::from("."),
+                route: None,
                 sample_rate: 44_100,
                 block_frames: 127,
                 maximum_voices: 23,
@@ -1410,6 +2044,7 @@ mod tests {
             parse_command(&arguments(&["render", "examples/first-pulse"])),
             Ok(Command::Render {
                 project: PathBuf::from("examples/first-pulse"),
+                route: None,
                 output: None,
                 encoding: WavEncoding::Float32,
                 sample_rate: DEFAULT_SAMPLE_RATE,
@@ -1438,11 +2073,14 @@ mod tests {
                 "128",
                 "--tail-frames",
                 "96000",
+                "--route",
+                "sparse",
                 "--force",
                 "examples/first-pulse",
             ])),
             Ok(Command::Render {
                 project: PathBuf::from("examples/first-pulse"),
+                route: Some("sparse".to_owned()),
                 output: Some(PathBuf::from("mix.wav")),
                 encoding: WavEncoding::Pcm16,
                 sample_rate: 96_000,
@@ -1472,6 +2110,7 @@ mod tests {
             &project,
             mcore_scheduler::SampleRate::new(48_000).expect("valid sample rate"),
             DEFAULT_BLOCK_FRAMES,
+            None,
         )
         .expect("example must schedule");
 
@@ -1483,6 +2122,33 @@ mod tests {
         assert!(snapshot.notes()[0].sample_asset_index().is_some());
         assert_eq!(snapshot.assets().assets()[0].frames().len(), 6_000);
         assert!((snapshot.notes()[0].frequency_hz() - 440.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn nonlinear_reference_project_resolves_two_deterministic_routes() {
+        let project_root =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/nonlinear-pulse");
+        let project = mcore_project::load_project(project_root).expect("example must load");
+        let rate = mcore_scheduler::SampleRate::new(48_000).expect("valid sample rate");
+        let full = prepare_loaded_project(&project, rate, DEFAULT_BLOCK_FRAMES, Some("full"))
+            .expect("full route");
+        let sparse = prepare_loaded_project(&project, rate, DEFAULT_BLOCK_FRAMES, Some("sparse"))
+            .expect("sparse route");
+
+        let full_arrangement = full.arrangement().expect("prepared graph");
+        let sparse_arrangement = sparse.arrangement().expect("prepared graph");
+        assert_eq!(full_arrangement.route(), "full");
+        assert_eq!(full_arrangement.visits().len(), 4);
+        assert_eq!(full.notes().len(), 14);
+        assert_eq!(full.end_frame(), Some(192_000));
+        assert_eq!(sparse_arrangement.route(), "sparse");
+        assert_eq!(sparse_arrangement.visits().len(), 3);
+        assert_eq!(sparse.notes().len(), 8);
+        assert_eq!(sparse.end_frame(), Some(144_000));
+        assert_ne!(full.notes(), sparse.notes());
+        assert!(
+            prepare_loaded_project(&project, rate, DEFAULT_BLOCK_FRAMES, Some("missing")).is_err()
+        );
     }
 
     #[test]

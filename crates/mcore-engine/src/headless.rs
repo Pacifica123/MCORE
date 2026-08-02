@@ -208,6 +208,7 @@ mod tests {
                         .expect("valid pan"),
                 )],
             )],
+            arrangement: None,
         };
 
         Arc::new(

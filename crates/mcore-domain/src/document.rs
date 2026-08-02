@@ -1,7 +1,7 @@
 use crate::{
-    AudioAssetId, AutomationId, BipolarValue, BusId, ClockId, EventId, InstrumentId,
-    MusicalDuration, MusicalTime, Pitch, ProjectId, Rational, SendId, Tempo, TrackId, Tuning,
-    UnitValue,
+    ArrangementId, AudioAssetId, AutomationId, BipolarValue, BusId, ClockId, EventId, InstrumentId,
+    MusicalDuration, MusicalTime, Pitch, ProjectId, Rational, SectionId, SendId, Tempo, TrackId,
+    Tuning, UnitValue,
 };
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
@@ -550,6 +550,129 @@ impl Track {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArrangementSection {
+    id: SectionId,
+    duration_beats: Rational,
+    tracks: Vec<TrackId>,
+}
+
+impl ArrangementSection {
+    pub fn new(id: SectionId, duration_beats: Rational, tracks: Vec<TrackId>) -> Self {
+        Self {
+            id,
+            duration_beats,
+            tracks,
+        }
+    }
+
+    pub fn id(&self) -> &SectionId {
+        &self.id
+    }
+
+    pub const fn duration_beats(&self) -> Rational {
+        self.duration_beats
+    }
+
+    pub fn tracks(&self) -> &[TrackId] {
+        &self.tracks
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ArrangementTransitionKind {
+    Always,
+    Route(String),
+    Repeat { times: u32 },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArrangementTransition {
+    source: SectionId,
+    destination: SectionId,
+    kind: ArrangementTransitionKind,
+}
+
+impl ArrangementTransition {
+    pub const fn new(
+        source: SectionId,
+        destination: SectionId,
+        kind: ArrangementTransitionKind,
+    ) -> Self {
+        Self {
+            source,
+            destination,
+            kind,
+        }
+    }
+
+    pub fn source(&self) -> &SectionId {
+        &self.source
+    }
+
+    pub fn destination(&self) -> &SectionId {
+        &self.destination
+    }
+
+    pub const fn kind(&self) -> &ArrangementTransitionKind {
+        &self.kind
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArrangementGraph {
+    id: ArrangementId,
+    clock: ClockId,
+    start: SectionId,
+    default_route: String,
+    sections: Vec<ArrangementSection>,
+    transitions: Vec<ArrangementTransition>,
+}
+
+impl ArrangementGraph {
+    pub fn new(
+        id: ArrangementId,
+        clock: ClockId,
+        start: SectionId,
+        default_route: impl Into<String>,
+        sections: Vec<ArrangementSection>,
+        transitions: Vec<ArrangementTransition>,
+    ) -> Self {
+        Self {
+            id,
+            clock,
+            start,
+            default_route: default_route.into(),
+            sections,
+            transitions,
+        }
+    }
+
+    pub fn id(&self) -> &ArrangementId {
+        &self.id
+    }
+
+    pub fn clock(&self) -> &ClockId {
+        &self.clock
+    }
+
+    pub fn start(&self) -> &SectionId {
+        &self.start
+    }
+
+    pub fn default_route(&self) -> &str {
+        &self.default_route
+    }
+
+    pub fn sections(&self) -> &[ArrangementSection] {
+        &self.sections
+    }
+
+    pub fn transitions(&self) -> &[ArrangementTransition] {
+        &self.transitions
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProjectDocument {
     pub metadata: ProjectMetadata,
     pub clocks: Vec<Clock>,
@@ -560,6 +683,7 @@ pub struct ProjectDocument {
     pub sends: Vec<BusSend>,
     pub automation: Vec<AutomationLane>,
     pub tracks: Vec<Track>,
+    pub arrangement: Option<ArrangementGraph>,
 }
 
 impl ProjectDocument {
@@ -586,7 +710,7 @@ impl ProjectDocument {
             "automation",
             self.automation.iter().map(|item| item.id().as_str()),
         )?;
-        unique_set("track", self.tracks.iter().map(|item| item.id().as_str()))?;
+        let tracks = unique_set("track", self.tracks.iter().map(|item| item.id().as_str()))?;
 
         for asset in &self.audio_assets {
             if asset.relative_path().trim().is_empty() {
@@ -706,7 +830,11 @@ impl ProjectDocument {
                 immediate_routes.push((send.source().as_str(), send.destination().as_str()));
             }
         }
-        validate_acyclic_routes(buses.keys().copied(), immediate_routes.into_iter())?;
+        validate_acyclic_routes(
+            "zero-delay bus route",
+            buses.keys().copied(),
+            immediate_routes.into_iter(),
+        )?;
 
         for lane in &self.automation {
             if !buses.contains_key(lane.target().bus().as_str()) {
@@ -799,8 +927,195 @@ impl ProjectDocument {
             }
         }
 
+        if let Some(arrangement) = &self.arrangement {
+            validate_arrangement(arrangement, &clocks, &tracks)?;
+        }
+
         Ok(())
     }
+}
+
+fn validate_arrangement(
+    arrangement: &ArrangementGraph,
+    clocks: &HashMap<&str, ()>,
+    tracks: &HashSet<&str>,
+) -> Result<(), DocumentError> {
+    if !clocks.contains_key(arrangement.clock().as_str()) {
+        return Err(DocumentError::missing(
+            "arrangement",
+            arrangement.id().as_str(),
+            "clock",
+            arrangement.clock().as_str(),
+        ));
+    }
+    if arrangement.default_route().trim().is_empty() {
+        return Err(DocumentError::InvalidArrangement {
+            arrangement_id: arrangement.id().as_str().to_owned(),
+            reason: "the default route must not be empty",
+        });
+    }
+
+    let sections = unique_map(
+        "arrangement section",
+        arrangement
+            .sections()
+            .iter()
+            .map(|section| section.id().as_str()),
+    )?;
+    if sections.is_empty() {
+        return Err(DocumentError::InvalidArrangement {
+            arrangement_id: arrangement.id().as_str().to_owned(),
+            reason: "at least one section is required",
+        });
+    }
+    if !sections.contains_key(arrangement.start().as_str()) {
+        return Err(DocumentError::missing(
+            "arrangement",
+            arrangement.id().as_str(),
+            "start section",
+            arrangement.start().as_str(),
+        ));
+    }
+
+    for section in arrangement.sections() {
+        if !section.duration_beats().is_positive() {
+            return Err(DocumentError::InvalidArrangementSection {
+                section_id: section.id().as_str().to_owned(),
+                reason: "duration must be positive",
+            });
+        }
+        if section.tracks().is_empty() {
+            return Err(DocumentError::InvalidArrangementSection {
+                section_id: section.id().as_str().to_owned(),
+                reason: "at least one track is required",
+            });
+        }
+        let mut section_tracks = HashSet::new();
+        for track in section.tracks() {
+            if !tracks.contains(track.as_str()) {
+                return Err(DocumentError::missing(
+                    "arrangement section",
+                    section.id().as_str(),
+                    "track",
+                    track.as_str(),
+                ));
+            }
+            if !section_tracks.insert(track.as_str()) {
+                return Err(DocumentError::InvalidArrangementSection {
+                    section_id: section.id().as_str().to_owned(),
+                    reason: "the same track is listed more than once",
+                });
+            }
+        }
+    }
+
+    let mut defaults = HashSet::new();
+    let mut repeats = HashSet::new();
+    let mut route_edges = HashSet::new();
+    let mut route_labels = HashSet::new();
+    let mut finite_edges = Vec::new();
+    let mut reachable_edges = HashMap::<&str, Vec<&str>>::new();
+    for transition in arrangement.transitions() {
+        let source = transition.source().as_str();
+        let destination = transition.destination().as_str();
+        if !sections.contains_key(source) {
+            return Err(DocumentError::missing(
+                "arrangement transition",
+                source,
+                "source section",
+                source,
+            ));
+        }
+        if !sections.contains_key(destination) {
+            return Err(DocumentError::missing(
+                "arrangement transition",
+                source,
+                "destination section",
+                destination,
+            ));
+        }
+        reachable_edges.entry(source).or_default().push(destination);
+        match transition.kind() {
+            ArrangementTransitionKind::Always => {
+                if !defaults.insert(source) {
+                    return Err(DocumentError::InvalidArrangementTransition {
+                        source: source.to_owned(),
+                        reason: "a section may have at most one unconditional transition",
+                    });
+                }
+                finite_edges.push((source, destination));
+            }
+            ArrangementTransitionKind::Route(route) => {
+                if route.trim().is_empty() {
+                    return Err(DocumentError::InvalidArrangementTransition {
+                        source: source.to_owned(),
+                        reason: "route condition must not be empty",
+                    });
+                }
+                route_labels.insert(route.as_str());
+                if !route_edges.insert((source, route.as_str())) {
+                    return Err(DocumentError::InvalidArrangementTransition {
+                        source: source.to_owned(),
+                        reason: "a section has duplicate transitions for one route",
+                    });
+                }
+                finite_edges.push((source, destination));
+            }
+            ArrangementTransitionKind::Repeat { times } => {
+                if *times == 0 {
+                    return Err(DocumentError::InvalidArrangementTransition {
+                        source: source.to_owned(),
+                        reason: "repeat count must be positive",
+                    });
+                }
+                if source != destination {
+                    return Err(DocumentError::InvalidArrangementTransition {
+                        source: source.to_owned(),
+                        reason: "repeat transitions must target their own source section",
+                    });
+                }
+                if !repeats.insert(source) {
+                    return Err(DocumentError::InvalidArrangementTransition {
+                        source: source.to_owned(),
+                        reason: "a section may have at most one repeat transition",
+                    });
+                }
+            }
+        }
+    }
+    if !route_labels.is_empty() && !route_labels.contains(arrangement.default_route()) {
+        return Err(DocumentError::UnknownArrangementRoute {
+            arrangement_id: arrangement.id().as_str().to_owned(),
+            route: arrangement.default_route().to_owned(),
+        });
+    }
+
+    validate_acyclic_routes(
+        "non-repeat arrangement transition",
+        sections.keys().copied(),
+        finite_edges.into_iter(),
+    )?;
+
+    let mut reachable = HashSet::new();
+    let mut pending = vec![arrangement.start().as_str()];
+    while let Some(section) = pending.pop() {
+        if !reachable.insert(section) {
+            continue;
+        }
+        if let Some(destinations) = reachable_edges.get(section) {
+            pending.extend(destinations.iter().copied());
+        }
+    }
+    if let Some(section) = arrangement
+        .sections()
+        .iter()
+        .find(|section| !reachable.contains(section.id().as_str()))
+    {
+        return Err(DocumentError::UnreachableArrangementSection {
+            section_id: section.id().as_str().to_owned(),
+        });
+    }
+    Ok(())
 }
 
 fn unique_set<'a>(
@@ -851,6 +1166,7 @@ fn validate_parent_chain<'a>(
 }
 
 fn validate_acyclic_routes<'a>(
+    entity: &'static str,
     bus_ids: impl Iterator<Item = &'a str>,
     routes: impl Iterator<Item = (&'a str, &'a str)>,
 ) -> Result<(), DocumentError> {
@@ -894,10 +1210,7 @@ fn validate_acyclic_routes<'a>(
             .iter()
             .find_map(|(id, degree)| (*degree > 0).then_some((*id).to_owned()))
             .unwrap_or_else(|| "unknown".to_owned());
-        return Err(DocumentError::Cycle {
-            entity: "zero-delay bus route",
-            id,
-        });
+        return Err(DocumentError::Cycle { entity, id });
     }
     Ok(())
 }
@@ -946,6 +1259,25 @@ pub enum DocumentError {
     },
     UnorderedAutomationPoints {
         lane_id: String,
+    },
+    InvalidArrangement {
+        arrangement_id: String,
+        reason: &'static str,
+    },
+    InvalidArrangementSection {
+        section_id: String,
+        reason: &'static str,
+    },
+    InvalidArrangementTransition {
+        source: String,
+        reason: &'static str,
+    },
+    UnknownArrangementRoute {
+        arrangement_id: String,
+        route: String,
+    },
+    UnreachableArrangementSection {
+        section_id: String,
     },
     Cycle {
         entity: &'static str,
@@ -1038,6 +1370,34 @@ impl fmt::Display for DocumentError {
                 formatter,
                 "automation lane {lane_id:?} points must be strictly increasing"
             ),
+            Self::InvalidArrangement {
+                arrangement_id,
+                reason,
+            } => write!(
+                formatter,
+                "arrangement {arrangement_id:?} is invalid: {reason}"
+            ),
+            Self::InvalidArrangementSection { section_id, reason } => {
+                write!(
+                    formatter,
+                    "arrangement section {section_id:?} is invalid: {reason}"
+                )
+            }
+            Self::InvalidArrangementTransition { source, reason } => write!(
+                formatter,
+                "arrangement transition from {source:?} is invalid: {reason}"
+            ),
+            Self::UnknownArrangementRoute {
+                arrangement_id,
+                route,
+            } => write!(
+                formatter,
+                "arrangement {arrangement_id:?} has no transition for default route {route:?}"
+            ),
+            Self::UnreachableArrangementSection { section_id } => write!(
+                formatter,
+                "arrangement section {section_id:?} is unreachable from the start"
+            ),
             Self::Cycle { entity, id } => {
                 write!(formatter, "{entity} graph contains a cycle at {id:?}")
             }
@@ -1129,6 +1489,7 @@ mod tests {
                 bus_id,
                 vec![event],
             )],
+            arrangement: None,
         }
     }
 

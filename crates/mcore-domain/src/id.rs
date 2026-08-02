@@ -114,6 +114,8 @@ define_id!(InstrumentId);
 define_id!(BusId);
 define_id!(SendId);
 define_id!(AutomationId);
+define_id!(ArrangementId);
+define_id!(SectionId);
 
 #[cfg(test)]
 mod tests {

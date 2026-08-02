@@ -3,6 +3,7 @@ members = [
     "crates/mcore-application",
     "crates/mcore-assets",
     "crates/mcore-audio",
+    "crates/mcore-capture",
     "crates/mcore-cli",
     "crates/mcore-domain",
     "crates/mcore-engine",

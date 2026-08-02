@@ -78,6 +78,23 @@ sample rate сохраняется как метаданные подготов�
 `ExecutionSnapshot` заранее пересчитывается в rate выбранного backend/render.
 Абсолютный путь и runtime-индекс ассета на диск не записываются.
 
+`mcore capture-loop --output relative.wav` может добавить новый float32 WAV в
+проект. Путь проходит те же normal-component и canonical-root проверки;
+публикация происходит атомарно после остановки. Сам live-loop использует RAM и
+не читает этот файл обратно. Чтобы сделать результат постоянной частью score,
+пользователь явно добавляет обычные `audio` и `builtin.sampler` объявления.
+
+## Arrangement graph
+
+Один исходный файл может содержать один `arrangement`. Его ID имеет вид
+`arrangement:name`, секции — `section:arrangement-name.section-name`.
+Секции ссылаются на существующие track ID, а переходы — на section ID.
+
+Выбранный `--route` не записывается как изменение проекта: это параметр
+конкретного исполнения или рендера. Без него используется `default` из
+документа. Поэтому повторяемая публикация должна фиксировать и route наряду с
+sample rate, block size и версией MCORE.
+
 ## Стабильные ID
 
 Читаемый ID состоит из ASCII-букв, цифр, `-`, `_`, `.`, `:` и занимает не
@@ -96,6 +113,8 @@ send room        -> send:room
 automation swell -> automation:swell
 audio glass_hit   -> asset:glass_hit
 event e00000      -> event:track-name.e00000
+arrangement form  -> arrangement:form
+section intro      -> section:form.intro
 ```
 
 Automation хранит смысловой путь `bus:music.gain` или `bus:music.pan`.

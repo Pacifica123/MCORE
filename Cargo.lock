@@ -95,10 +95,19 @@ name = "mcore-audio"
 version = "0.1.0"
 dependencies = [
  "jack",
+ "mcore-capture",
  "mcore-domain",
  "mcore-engine",
  "mcore-scheduler",
  "rtrb",
+]
+
+[[package]]
+name = "mcore-capture"
+version = "0.1.0"
+dependencies = [
+ "mcore-assets",
+ "mcore-domain",
 ]
 
 [[package]]
@@ -133,6 +142,7 @@ dependencies = [
 name = "mcore-engine"
 version = "0.1.0"
 dependencies = [
+ "mcore-capture",
  "mcore-domain",
  "mcore-mixer",
  "mcore-scheduler",

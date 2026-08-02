@@ -13,6 +13,7 @@ jack-backend = ["dep:jack"]
 
 [dependencies]
 jack = { version = "0.13.5", default-features = false, features = ["dynamic_loading"], optional = true }
+mcore-capture = { path = "../mcore-capture" }
 mcore-engine = { path = "../mcore-engine" }
 mcore-domain = { path = "../mcore-domain" }
 mcore-scheduler = { path = "../mcore-scheduler" }

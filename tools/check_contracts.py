@@ -25,13 +25,19 @@ REQUIRED_FILES = (
     "docs/realtime-safety.md",
     "docs/roadmap.md",
     "docs/materialize-generated-music.md",
+    "docs/nonlinear-arrangement-graph.md",
+    "docs/bus-capture-and-live-loop.md",
     "docs/sampler-and-audio-assets.md",
     "docs/scheduler-and-synth.md",
     "examples/first-pulse/mcore.toml",
     "examples/first-pulse/assets/glass-hit.wav",
     "examples/first-pulse/score/main.mcore",
+    "examples/nonlinear-pulse/mcore.toml",
+    "examples/nonlinear-pulse/score/main.mcore",
+    "examples/nonlinear-pulse/README.md",
     "tools/check_application_workflow.py",
     "tools/check_offline_render.py",
+    "tools/check_arrangement_capture.py",
     "tools/generate_example_asset.py",
 )
 
@@ -83,6 +89,7 @@ def check_workspace_members() -> None:
         "crates/mcore-application",
         "crates/mcore-assets",
         "crates/mcore-audio",
+        "crates/mcore-capture",
         "crates/mcore-domain",
         "crates/mcore-editor",
         "crates/mcore-engine",
@@ -284,6 +291,52 @@ def check_editor_sampler_materialization_contract() -> None:
         fail(f"normative sampler asset changed: {digest}")
 
 
+def check_arrangement_capture_contract() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    required_fragments = (
+        "mcore capture-loop",
+        "examples/nonlinear-pulse --route full",
+        "post-fader",
+        "PreparedAudioAsset",
+        "plugin-hosting",
+    )
+    missing = [fragment for fragment in required_fragments if fragment not in readme]
+    if missing:
+        fail("README lacks U11/U15 contract: " + ", ".join(missing))
+
+    score = (ROOT / "examples/nonlinear-pulse/score/main.mcore").read_text(
+        encoding="utf-8"
+    )
+    required_score = (
+        "arrangement form(clock: main, start: intro, default: full)",
+        "transition intro -> drive when full",
+        "transition intro -> sparse when sparse",
+        "transition drive -> drive repeat 1",
+    )
+    missing = [fragment for fragment in required_score if fragment not in score]
+    if missing:
+        fail("nonlinear example lacks: " + ", ".join(missing))
+
+    roadmap = (ROOT / "docs/roadmap.md").read_text(encoding="utf-8")
+    for stage in ("nonlinear-arrangement-graph", "bus-capture-and-live-loop"):
+        if stage not in roadmap:
+            fail(f"roadmap omits completed stage {stage}")
+    if roadmap.count("Статус: завершён.") < 12:
+        fail("roadmap does not mark all twelve completed stages")
+
+    engine_manifest = (ROOT / "crates/mcore-engine/Cargo.toml").read_text(
+        encoding="utf-8"
+    )
+    if "mcore-capture" not in engine_manifest or "mcore-assets" in engine_manifest:
+        fail("engine must use capture without depending on the WAV decoder")
+    capture_manifest = (ROOT / "crates/mcore-capture/Cargo.toml").read_text(
+        encoding="utf-8"
+    )
+    for dependency in ("mcore-assets", "mcore-domain"):
+        if dependency not in capture_manifest:
+            fail(f"capture adapter lacks {dependency}")
+
+
 def main() -> None:
     check_required_files()
     check_text_files()
@@ -291,6 +344,7 @@ def main() -> None:
     check_workspace_members()
     check_executable_language_example()
     check_editor_sampler_materialization_contract()
+    check_arrangement_capture_contract()
     check_realtime_output_contract()
     check_hot_reload_contract()
     check_mixer_automation_contract()

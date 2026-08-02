@@ -13,7 +13,9 @@ use mcore_audio::{
 };
 use mcore_domain::ClockId;
 use mcore_project::{Diagnostic, LoadedProject, ProjectWatchEvent, ProjectWatcher};
-use mcore_scheduler::{ExecutionSnapshot, SampleRate, ScheduleError, prepare_snapshot_with_assets};
+use mcore_scheduler::{
+    ExecutionSnapshot, SampleRate, ScheduleError, prepare_snapshot_with_assets_for_route,
+};
 use std::error::Error;
 use std::fmt;
 use std::path::Path;
@@ -164,6 +166,7 @@ impl LiveSession {
         root: impl AsRef<Path>,
         sample_rate: SampleRate,
         block_frames: usize,
+        route: Option<String>,
         policy: ReloadPolicy,
         poll_interval: Duration,
         stop: StopToken,
@@ -181,11 +184,12 @@ impl LiveSession {
         )
         .map_err(LiveStartError::Assets)?;
         let initial_snapshot = Arc::new(
-            prepare_snapshot_with_assets(
+            prepare_snapshot_with_assets_for_route(
                 initial_project.document(),
                 sample_rate,
                 block_frames,
                 initial_assets,
+                route.as_deref(),
             )
             .map_err(LiveStartError::Schedule)?,
         );
@@ -201,6 +205,7 @@ impl LiveSession {
                 let context = WorkerContext {
                     sample_rate,
                     block_frames,
+                    route,
                     boundary: worker_boundary,
                     poll_interval,
                     stop: worker_stop,
@@ -274,6 +279,7 @@ struct QueuedReload {
 struct WorkerContext {
     sample_rate: SampleRate,
     block_frames: usize,
+    route: Option<String>,
     boundary: ReloadBoundary,
     poll_interval: Duration,
     stop: StopToken,
@@ -284,6 +290,7 @@ fn run_worker(mut watcher: ProjectWatcher, mut publisher: ReloadPublisher, conte
     let WorkerContext {
         sample_rate,
         block_frames,
+        route,
         boundary,
         poll_interval,
         stop,
@@ -309,11 +316,12 @@ fn run_worker(mut watcher: ProjectWatcher, mut publisher: ReloadPublisher, conte
                 )
                 .map_err(|error| error.to_string())
                 .and_then(|assets| {
-                    prepare_snapshot_with_assets(
+                    prepare_snapshot_with_assets_for_route(
                         watcher.last_good().document(),
                         sample_rate,
                         block_frames,
                         assets,
+                        route.as_deref(),
                     )
                     .map_err(|error| error.to_string())
                 });
@@ -583,6 +591,7 @@ track lead(clock: main, tuning: edo12, instrument: sine) -> master {{
             fixture.root(),
             SampleRate::new(1_000).expect("sample rate"),
             64,
+            None,
             ReloadPolicy::NextBlock,
             Duration::from_millis(5),
             stop.clone(),
@@ -629,6 +638,7 @@ track lead(clock: main, tuning: edo12, instrument: sine) -> master {{
             fixture.root(),
             SampleRate::new(1_000).expect("sample rate"),
             64,
+            None,
             ReloadPolicy::NextBlock,
             Duration::from_millis(5),
             stop.clone(),

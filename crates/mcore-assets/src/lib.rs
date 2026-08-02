@@ -33,6 +33,41 @@ pub struct PreparedAudioAsset {
 }
 
 impl PreparedAudioAsset {
+    pub fn from_frames(
+        id: AudioAssetId,
+        sample_rate: u32,
+        frames: Vec<SampleFrame>,
+    ) -> Result<Self, AssetError> {
+        if sample_rate == 0 {
+            return Err(AssetError::ZeroTargetSampleRate);
+        }
+        if frames.is_empty() {
+            return Err(AssetError::EmptyPreparedAsset { asset_id: id });
+        }
+        if frames.len() > MAX_PREPARED_FRAMES {
+            return Err(AssetError::TooManyFrames {
+                actual: frames.len(),
+                maximum: MAX_PREPARED_FRAMES,
+            });
+        }
+        if let Some(index) = frames
+            .iter()
+            .position(|frame| !frame.left.is_finite() || !frame.right.is_finite())
+        {
+            return Err(AssetError::NonFinitePreparedFrame {
+                asset_id: id,
+                index,
+            });
+        }
+        let checksum = checksum_frames(&frames);
+        Ok(Self {
+            id,
+            source_sample_rate: sample_rate,
+            frames: Arc::from(frames),
+            checksum,
+        })
+    }
+
     pub fn id(&self) -> &AudioAssetId {
         &self.id
     }
@@ -81,6 +116,28 @@ impl PreparedAssetBank {
 
     pub fn get(&self, index: usize) -> Option<&PreparedAudioAsset> {
         self.assets.get(index)
+    }
+
+    pub fn insert(&mut self, asset: PreparedAudioAsset) -> Result<usize, AssetError> {
+        if self.assets.len() >= MAX_AUDIO_ASSETS {
+            return Err(AssetError::TooManyAssets {
+                actual: self.assets.len() + 1,
+                maximum: MAX_AUDIO_ASSETS,
+            });
+        }
+        if asset.source_sample_rate() != self.sample_rate {
+            return Err(AssetError::PreparedAssetRateMismatch {
+                asset_id: asset.id().clone(),
+                asset_rate: asset.source_sample_rate(),
+                bank_rate: self.sample_rate,
+            });
+        }
+        if self.index_of(asset.id()).is_some() {
+            return Err(AssetError::DuplicatePreparedAsset(asset.id().clone()));
+        }
+        let index = self.assets.len();
+        self.assets.push(asset);
+        Ok(index)
     }
 }
 
@@ -505,6 +562,19 @@ pub enum AssetError {
         actual: usize,
         maximum: usize,
     },
+    EmptyPreparedAsset {
+        asset_id: AudioAssetId,
+    },
+    NonFinitePreparedFrame {
+        asset_id: AudioAssetId,
+        index: usize,
+    },
+    DuplicatePreparedAsset(AudioAssetId),
+    PreparedAssetRateMismatch {
+        asset_id: AudioAssetId,
+        asset_rate: u32,
+        bank_rate: u32,
+    },
     ResampleOverflow,
     Io {
         operation: &'static str,
@@ -571,6 +641,24 @@ impl fmt::Display for AssetError {
                     "prepared asset has {actual} frames; limit is {maximum}"
                 )
             }
+            Self::EmptyPreparedAsset { asset_id } => {
+                write!(formatter, "prepared audio asset {asset_id} has no frames")
+            }
+            Self::NonFinitePreparedFrame { asset_id, index } => write!(
+                formatter,
+                "prepared audio asset {asset_id} has a non-finite sample at frame {index}"
+            ),
+            Self::DuplicatePreparedAsset(asset_id) => {
+                write!(formatter, "prepared audio asset {asset_id} is duplicated")
+            }
+            Self::PreparedAssetRateMismatch {
+                asset_id,
+                asset_rate,
+                bank_rate,
+            } => write!(
+                formatter,
+                "prepared audio asset {asset_id} is {asset_rate} Hz but the bank is {bank_rate} Hz"
+            ),
             Self::ResampleOverflow => write!(formatter, "resampled asset length overflow"),
             Self::Io {
                 operation,
@@ -643,6 +731,7 @@ mod tests {
             sends: vec![],
             automation: vec![],
             tracks: vec![],
+            arrangement: None,
         }
     }
 

@@ -7,8 +7,8 @@
 #![forbid(unsafe_code)]
 
 use mcore_application::{
-    Application, ApplicationCommand, ApplicationError, ApplicationSnapshot, BusView, CommandResult,
-    NoteView, TrackView,
+    Application, ApplicationCommand, ApplicationError, ApplicationSnapshot, ArrangementSectionView,
+    ArrangementTransitionView, ArrangementView, BusView, CommandResult, NoteView, TrackView,
 };
 use mcore_domain::{BusKind, Rational};
 use std::collections::BTreeMap;
@@ -323,7 +323,7 @@ fn command_result_json(result: &CommandResult) -> String {
 
 fn snapshot_json(snapshot: &ApplicationSnapshot) -> String {
     format!(
-        "{{\"revision\":{},\"dirty\":{},\"can_undo\":{},\"can_redo\":{},\"project_id\":{},\"title\":{},\"buses\":[{}],\"tracks\":[{}]}}",
+        "{{\"revision\":{},\"dirty\":{},\"can_undo\":{},\"can_redo\":{},\"project_id\":{},\"title\":{},\"buses\":[{}],\"tracks\":[{}],\"arrangement\":{}}}",
         snapshot.revision,
         snapshot.dirty,
         snapshot.can_undo,
@@ -342,6 +342,61 @@ fn snapshot_json(snapshot: &ApplicationSnapshot) -> String {
             .map(track_json)
             .collect::<Vec<_>>()
             .join(","),
+        snapshot
+            .arrangement
+            .as_ref()
+            .map_or_else(|| "null".to_owned(), arrangement_json),
+    )
+}
+
+fn arrangement_json(arrangement: &ArrangementView) -> String {
+    format!(
+        "{{\"id\":{},\"clock_id\":{},\"start_section_id\":{},\"default_route\":{},\"sections\":[{}],\"transitions\":[{}]}}",
+        json_string(&arrangement.id),
+        json_string(&arrangement.clock_id),
+        json_string(&arrangement.start_section_id),
+        json_string(&arrangement.default_route),
+        arrangement
+            .sections
+            .iter()
+            .map(arrangement_section_json)
+            .collect::<Vec<_>>()
+            .join(","),
+        arrangement
+            .transitions
+            .iter()
+            .map(arrangement_transition_json)
+            .collect::<Vec<_>>()
+            .join(","),
+    )
+}
+
+fn arrangement_section_json(section: &ArrangementSectionView) -> String {
+    format!(
+        "{{\"id\":{},\"duration\":{},\"track_ids\":[{}]}}",
+        json_string(&section.id),
+        rational_json(section.duration),
+        section
+            .track_ids
+            .iter()
+            .map(|track| json_string(track))
+            .collect::<Vec<_>>()
+            .join(","),
+    )
+}
+
+fn arrangement_transition_json(transition: &ArrangementTransitionView) -> String {
+    format!(
+        "{{\"source_section_id\":{},\"destination_section_id\":{},\"route\":{},\"repeat\":{}}}",
+        json_string(&transition.source_section_id),
+        json_string(&transition.destination_section_id),
+        transition
+            .route
+            .as_deref()
+            .map_or_else(|| "null".to_owned(), json_string),
+        transition
+            .repeat
+            .map_or_else(|| "null".to_owned(), |repeat| repeat.to_string()),
     )
 }
 
@@ -679,10 +734,12 @@ impl Error for EditorError {
 #[cfg(test)]
 mod tests {
     use super::{
-        ApplicationCommand, allowed_host, command_from_json, is_json_content_type, json_string,
+        Application, ApplicationCommand, allowed_host, command_from_json, is_json_content_type,
+        json_string, snapshot_json,
     };
     use mcore_domain::Rational;
     use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+    use std::path::PathBuf;
 
     #[test]
     fn structured_command_parser_rejects_floats_and_builds_exact_gain() {
@@ -704,6 +761,17 @@ mod tests {
     #[test]
     fn response_strings_are_escaped() {
         assert_eq!(json_string("a\n\"b"), "\"a\\n\\\"b\"");
+    }
+
+    #[test]
+    fn project_json_carries_the_read_only_arrangement_graph() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/nonlinear-pulse");
+        let application = Application::open(root).expect("open nonlinear example");
+        let json = snapshot_json(&application.snapshot());
+
+        assert!(json.contains("\"arrangement\":{\"id\":\"arrangement:form\""));
+        assert!(json.contains("\"default_route\":\"full\""));
+        assert!(json.contains("\"repeat\":1"));
     }
 
     #[test]

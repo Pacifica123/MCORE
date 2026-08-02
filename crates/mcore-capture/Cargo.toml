@@ -1,0 +1,15 @@
+[package]
+name = "mcore-capture"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Allocation-stable internal-bus capture and live loop for MCORE"
+publish = false
+
+[dependencies]
+mcore-assets = { path = "../mcore-assets" }
+mcore-domain = { path = "../mcore-domain" }
+
+[lints]
+workspace = true

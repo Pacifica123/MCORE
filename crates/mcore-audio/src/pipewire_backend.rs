@@ -106,11 +106,13 @@ impl OutputBackend for PipeWireBackend {
                 reason: format!("pw-cat exited with {status}"),
             });
         }
+        let captured = renderer.take_completed_capture();
 
         Ok(PlaybackReport {
             output: self.descriptor,
             counters: counters.snapshot(),
             stopped: stop.is_stop_requested(),
+            captured,
         })
     }
 }

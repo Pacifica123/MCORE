@@ -6,7 +6,9 @@
 
 #![forbid(unsafe_code)]
 
-use mcore_domain::{BusKind, EventOrigin, Pitch, ProjectDocument, Rational, UnitValue};
+use mcore_domain::{
+    ArrangementTransitionKind, BusKind, EventOrigin, Pitch, ProjectDocument, Rational, UnitValue,
+};
 use mcore_language::{
     Declaration, Diagnostic, Expression, SyntaxTree, TextSpan, TrackStatement, compile, parse,
 };
@@ -50,6 +52,7 @@ pub struct ApplicationSnapshot {
     pub title: String,
     pub buses: Vec<BusView>,
     pub tracks: Vec<TrackView>,
+    pub arrangement: Option<ArrangementView>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -80,6 +83,31 @@ pub struct NoteView {
     pub pan: Rational,
     pub editable: bool,
     pub source_event_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArrangementView {
+    pub id: String,
+    pub clock_id: String,
+    pub start_section_id: String,
+    pub default_route: String,
+    pub sections: Vec<ArrangementSectionView>,
+    pub transitions: Vec<ArrangementTransitionView>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArrangementSectionView {
+    pub id: String,
+    pub duration: Rational,
+    pub track_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ArrangementTransitionView {
+    pub source_section_id: String,
+    pub destination_section_id: String,
+    pub route: Option<String>,
+    pub repeat: Option<u32>,
 }
 
 pub struct Application {
@@ -184,6 +212,46 @@ impl Application {
                     .collect(),
             })
             .collect();
+        let arrangement = self
+            .document
+            .arrangement
+            .as_ref()
+            .map(|arrangement| ArrangementView {
+                id: arrangement.id().as_str().to_owned(),
+                clock_id: arrangement.clock().as_str().to_owned(),
+                start_section_id: arrangement.start().as_str().to_owned(),
+                default_route: arrangement.default_route().to_owned(),
+                sections: arrangement
+                    .sections()
+                    .iter()
+                    .map(|section| ArrangementSectionView {
+                        id: section.id().as_str().to_owned(),
+                        duration: section.duration_beats(),
+                        track_ids: section
+                            .tracks()
+                            .iter()
+                            .map(|track| track.as_str().to_owned())
+                            .collect(),
+                    })
+                    .collect(),
+                transitions: arrangement
+                    .transitions()
+                    .iter()
+                    .map(|transition| {
+                        let (route, repeat) = match transition.kind() {
+                            ArrangementTransitionKind::Always => (None, None),
+                            ArrangementTransitionKind::Route(route) => (Some(route.clone()), None),
+                            ArrangementTransitionKind::Repeat { times } => (None, Some(*times)),
+                        };
+                        ArrangementTransitionView {
+                            source_section_id: transition.source().as_str().to_owned(),
+                            destination_section_id: transition.destination().as_str().to_owned(),
+                            route,
+                            repeat,
+                        }
+                    })
+                    .collect(),
+            });
         ApplicationSnapshot {
             revision: self.revision,
             dirty: self.is_dirty(),
@@ -193,6 +261,7 @@ impl Application {
             title: self.document.metadata.title.clone(),
             buses,
             tracks,
+            arrangement,
         }
     }
 
@@ -826,5 +895,18 @@ mod tests {
             app.document().tracks[1].notes()[0].pitch(),
             mcore_domain::Pitch::Degree { degree: 7, .. }
         ));
+    }
+
+    #[test]
+    fn application_snapshot_exposes_the_single_document_arrangement_graph() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/nonlinear-pulse");
+        let app = Application::open(root).expect("open nonlinear example");
+        let graph = app.snapshot().arrangement.expect("arrangement view");
+
+        assert_eq!(graph.default_route, "full");
+        assert_eq!(graph.sections.len(), 4);
+        assert_eq!(graph.transitions.len(), 5);
+        assert_eq!(graph.transitions[0].route.as_deref(), Some("full"));
+        assert_eq!(graph.transitions[2].repeat, Some(1));
     }
 }

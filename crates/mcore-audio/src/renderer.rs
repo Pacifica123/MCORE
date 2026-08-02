@@ -1,4 +1,5 @@
 use crate::reload::{ReloadBlockState, ReloadReceiver};
+use mcore_capture::{CaptureProcessor, CapturedBus};
 use mcore_engine::{ProcessError, SineEngine};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -20,6 +21,9 @@ pub struct RenderBlockReport {
     pub started_notes: u64,
     pub stolen_voices: u64,
     pub feedback_clamps: u64,
+    pub captured_frames: u64,
+    pub looped_capture_frames: u64,
+    pub completed_capture_loops: u64,
     pub completed_loops: u64,
     pub applied_reloads: u64,
     pub boundary_fallbacks: u64,
@@ -34,11 +38,12 @@ pub struct RealtimeRenderer {
     end_frame: i64,
     finished: bool,
     reload: Option<ReloadReceiver>,
+    capture: Option<CaptureProcessor>,
 }
 
 impl RealtimeRenderer {
     pub fn new(engine: SineEngine, mode: PlaybackMode) -> Result<Self, RendererConfigError> {
-        Self::from_parts(engine, mode, None)
+        Self::from_parts(engine, mode, None, None)
     }
 
     pub fn with_reload(
@@ -46,13 +51,22 @@ impl RealtimeRenderer {
         mode: PlaybackMode,
         reload: ReloadReceiver,
     ) -> Result<Self, RendererConfigError> {
-        Self::from_parts(engine, mode, Some(reload))
+        Self::from_parts(engine, mode, Some(reload), None)
+    }
+
+    pub fn with_capture(
+        engine: SineEngine,
+        mode: PlaybackMode,
+        capture: CaptureProcessor,
+    ) -> Result<Self, RendererConfigError> {
+        Self::from_parts(engine, mode, None, Some(capture))
     }
 
     fn from_parts(
         engine: SineEngine,
         mode: PlaybackMode,
         reload: Option<ReloadReceiver>,
+        capture: Option<CaptureProcessor>,
     ) -> Result<Self, RendererConfigError> {
         let end_frame = engine
             .snapshot()
@@ -67,6 +81,7 @@ impl RealtimeRenderer {
             end_frame,
             finished: false,
             reload,
+            capture,
         })
     }
 
@@ -84,6 +99,12 @@ impl RealtimeRenderer {
 
     pub fn frame(&self) -> i64 {
         self.engine.frame()
+    }
+
+    pub fn take_completed_capture(&mut self) -> Option<CapturedBus> {
+        self.capture
+            .as_mut()
+            .and_then(CaptureProcessor::take_completed)
     }
 
     pub fn process_stereo(
@@ -104,6 +125,9 @@ impl RealtimeRenderer {
         let mut started_notes = 0u64;
         let mut stolen_voices = 0u64;
         let mut feedback_clamps = 0u64;
+        let mut captured_frames = 0u64;
+        let mut looped_capture_frames = 0u64;
+        let mut completed_capture_loops = 0u64;
         let mut completed_loops = 0u64;
         let mut reload_state = ReloadBlockState::default();
 
@@ -157,12 +181,22 @@ impl RealtimeRenderer {
             }
 
             let end = offset + engine_frames;
-            let report = self
-                .engine
-                .process_block(&mut left[offset..end], &mut right[offset..end])?;
+            let report = if let Some(capture) = &mut self.capture {
+                self.engine.process_block_with_capture(
+                    &mut left[offset..end],
+                    &mut right[offset..end],
+                    capture,
+                )?
+            } else {
+                self.engine
+                    .process_block(&mut left[offset..end], &mut right[offset..end])?
+            };
             started_notes += report.started_notes;
             stolen_voices += report.stolen_voices;
             feedback_clamps += report.feedback_clamps;
+            captured_frames += report.captured_frames;
+            looped_capture_frames += report.looped_capture_frames;
+            completed_capture_loops += report.completed_capture_loops;
             offset = end;
         }
 
@@ -185,6 +219,9 @@ impl RealtimeRenderer {
             started_notes,
             stolen_voices,
             feedback_clamps,
+            captured_frames,
+            looped_capture_frames,
+            completed_capture_loops,
             completed_loops,
             applied_reloads: reload_state.applied,
             boundary_fallbacks: reload_state.boundary_fallbacks,
@@ -234,6 +271,7 @@ impl std::error::Error for RendererConfigError {}
 mod tests {
     use super::{PlaybackMode, RealtimeRenderer, RenderState};
     use crate::{PreparedReload, ReloadBoundary, reload_channel};
+    use mcore_capture::{CaptureConfig, CaptureProcessor};
     use mcore_domain::{
         BipolarValue, Bus, BusId, Clock, ClockId, EventId, Frequency, Instrument, InstrumentId,
         InstrumentKind, Meter, MusicalDuration, MusicalTime, NoteEvent, Pitch, ProjectDocument,
@@ -298,6 +336,7 @@ mod tests {
                     BipolarValue::new(Rational::ZERO).expect("center pan"),
                 )],
             )],
+            arrangement: None,
         };
         let snapshot = prepare_snapshot(
             &document,
@@ -342,6 +381,36 @@ mod tests {
         assert_eq!(report.completed_loops, 2);
         assert_eq!(report.state, RenderState::Playing);
         assert_eq!(renderer.frame(), 5);
+    }
+
+    #[test]
+    fn completed_bus_capture_joins_the_return_bus_without_file_io() {
+        let engine = engine_with_duration(Rational::new(1, 100).expect("duration"));
+        let bus = BusId::parse("bus:master").expect("bus");
+        let config =
+            CaptureConfig::new(bus.clone(), 0, bus, 0, 1_000, 10, 1).expect("capture config");
+        let mut renderer = RealtimeRenderer::with_capture(
+            engine,
+            PlaybackMode::Loop,
+            CaptureProcessor::new(config),
+        )
+        .expect("renderer");
+        let mut left = [0.0; 25];
+        let mut right = [0.0; 25];
+
+        let report = renderer
+            .process_stereo(&mut left, &mut right)
+            .expect("capture render");
+
+        assert_eq!(report.captured_frames, 10);
+        assert_eq!(report.looped_capture_frames, 15);
+        assert_eq!(report.completed_capture_loops, 1);
+        for index in 0..10 {
+            assert!((left[index + 10] - 2.0 * left[index]).abs() < 1e-6);
+            assert!((right[index + 10] - 2.0 * right[index]).abs() < 1e-6);
+        }
+        let captured = renderer.take_completed_capture().expect("captured bus");
+        assert_eq!(captured.frames().len(), 10);
     }
 
     #[test]
