@@ -1,0 +1,12 @@
+[package]
+name = "mcore-plugin-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Isolated Linux CLAP process host for MCORE"
+publish = false
+
+[dependencies]
+libloading = "0.7.4"
+mcore-plugin = { path = "../mcore-plugin" }

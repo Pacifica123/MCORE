@@ -1,0 +1,11 @@
+[package]
+name = "mcore-reference-clap"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Deterministic reference CLAP effect used by MCORE integration checks"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]

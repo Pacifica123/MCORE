@@ -53,10 +53,16 @@ project-local WAV проходит первый sampler; процедурная 
 или внутренняя bus записывается post-fader в заранее выделенный RAM-буфер и
 немедленно возвращается в mixer либо становится sampler asset без reread.
 
+Следующий патч закрыл базовый критерий U12: `plugins.mcore` входит в единый
+prepared snapshot, CLAP исполняется только отдельным host-процессом, а
+missing/crashed/late узел не блокирует открытие проекта или audio callback.
+Offline и realtime используют один plugin graph; LV2/VST3 остаются адаптерами
+той же process boundary.
+
 ## Что сознательно идёт позже
 
 - полные Timeline и Piano Roll поверх уже существующего application API;
-- CLAP, LV2 и VST3;
+- исполняемые адаптеры LV2 и VST3 поверх готовой process boundary;
 - редактируемая 3D-визуализация;
 - пространственная сцена и Ambisonics.
 

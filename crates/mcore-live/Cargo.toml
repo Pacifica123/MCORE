@@ -12,6 +12,7 @@ mcore-audio = { path = "../mcore-audio" }
 mcore-assets = { path = "../mcore-assets" }
 mcore-domain = { path = "../mcore-domain" }
 mcore-project = { path = "../mcore-project" }
+mcore-plugin = { path = "../mcore-plugin" }
 mcore-scheduler = { path = "../mcore-scheduler" }
 
 [dev-dependencies]

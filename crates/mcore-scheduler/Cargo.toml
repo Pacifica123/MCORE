@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 mcore-assets = { path = "../mcore-assets" }
 mcore-domain = { path = "../mcore-domain" }
+mcore-plugin = { path = "../mcore-plugin" }
 
 [lints]
 workspace = true

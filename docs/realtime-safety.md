@@ -35,9 +35,10 @@
 7. выделение всех нужных буферов;
 8. разрешение arrangement route в конечный список посещений;
 9. выделение capture-loop buffer, если запрошен U15;
-10. отправку готового снимка движку.
+10. подготовку plugin graph и запуск host-процессов вне callback;
+11. отправку готового снимка движку.
 
-При любой ошибке пункты 1–10 не изменяют активный снимок.
+При любой ошибке пункты 1–11 не изменяют активный снимок.
 
 Текущий `ExecutionSnapshot` уже содержит:
 
@@ -54,6 +55,8 @@
 - automation points, уже округлённые в sample-time;
 - смещения и размеры всех delay-колец.
 - выбранный arrangement route и числовые frame-границы посещений секций.
+- неизменяемый `PreparedPluginGraph` с форматом, ID, canonical path и
+  заявленной note precision каждого узла.
 
 `SineEngine::process_block` сохраняет совместимое имя, но теперь получает
 готовые sine либо sample-источники и использует один предвыделенный пул голосов.
@@ -73,6 +76,13 @@ U15 заранее создаёт `CaptureProcessor` и `Vec<SampleFrame>` ок�
 делает одну индексированную запись либо одно индексированное чтение готового
 лупа. Размер buffer не меняется. `CapturedBus`, sampler materialization и
 atomic WAV появляются только после завершения backend, вне callback.
+
+U12 не вызывает CLAP ABI из callback. Для каждого узла заранее создаются
+фиксированный pool stereo-блоков и две bounded SPSC-очереди. Callback только
+копирует текущий block в свободный slot и забирает готовый предыдущий sequence.
+Если slot или ответ недоступен, он не ждёт worker/child и выводит предыдущий
+dry block. Создание, загрузка и уничтожение CLAP происходят только за process
+boundary; callback увеличивает числовые processed/bypassed/failed counters.
 
 Для каждого sample runtime начинает с базовых gain/pan, добавляет
 `lane_value × depth` всех lanes адреса и ограничивает итоговый диапазон.

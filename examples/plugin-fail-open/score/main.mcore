@@ -1,0 +1,10 @@
+tuning twelve = edo(12, period: 2/1, reference: 440 Hz)
+clock main = tempo(120 bpm) * meter(4/4)
+instrument sine = builtin.sine()
+bus master = master(gain: 1/2, pan: 0)
+track pulse(clock: main, tuning: twelve, instrument: sine) -> master {
+    play seq(
+        note(0, duration: 1/2),
+        note(7, duration: 1/2),
+    ).repeat(2)
+}

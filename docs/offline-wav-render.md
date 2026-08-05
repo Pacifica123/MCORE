@@ -33,13 +33,16 @@ cargo run -p mcore-cli -- render examples/first-pulse \
 synth/sampler engine. Поэтому офлайн-файл проходит тот же путь:
 
 ```text
-ProjectDocument + prepared assets -> scheduler -> synth/sampler voices -> mixer -> WAV
+ProjectDocument + prepared assets/plugins -> scheduler -> synth/sampler -> mixer -> plugin graph -> WAV
 ```
 
 Отдельного «упрощённого экспортного синтезатора» нет. Автоматизация, числовая
-маршрутизация, посылы, feedback delay, pan и voice stealing ведут себя так же,
-как при realtime-воспроизведении с теми же sample rate, block size и лимитом
-голосов.
+маршрутизация, посылы, feedback delay, pan, voice stealing и
+`PreparedPluginGraph` проходят тот же `SineEngine::process_block`, что и
+realtime-воспроизведение с теми же sample rate, block size и лимитом голосов.
+Отдельного offline plugin graph нет. В отличие от callback, renderer может
+ждать текущий ответ host-процесса в обычном потоке; ожидание ограничено пятью
+секундами, после чего узел отключается и остаётся dry bypass до конца сессии.
 
 Block size является частью mixer snapshot: задержка `N block` намеренно меняет
 физическую длину при другой геометрии. Для сравнения realtime и offline нужно
@@ -108,6 +111,7 @@ float32 file:  2416056 bytes
 - число запущенных нот;
 - voice stealing;
 - feedback clamps.
+- plugin processed/bypassed/failed calls.
 
 Битовая идентичность между разными архитектурами CPU или реализациями
 математической библиотеки пока не объявлена контрактом.

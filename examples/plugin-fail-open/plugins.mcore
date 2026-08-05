@@ -1,0 +1,3 @@
+# Linear post-master chain. Missing binaries remain prepared as bypass nodes.
+plugin absent clap "plugins/absent.clap" "org.mcore.absent"
+plugin legacy lv2 "plugins/legacy.so" "urn:mcore:legacy" precision=midi1

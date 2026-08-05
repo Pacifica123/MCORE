@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import tomllib
 from pathlib import Path
 
 
@@ -19,6 +20,7 @@ REQUIRED_FILES = (
     "docs/language-v0.md",
     "docs/mixer-automation.md",
     "docs/offline-wav-render.md",
+    "docs/plugin-hosting.md",
     "docs/product-contract.md",
     "docs/project-format-v0.md",
     "docs/realtime-audio-output.md",
@@ -35,9 +37,19 @@ REQUIRED_FILES = (
     "examples/nonlinear-pulse/mcore.toml",
     "examples/nonlinear-pulse/score/main.mcore",
     "examples/nonlinear-pulse/README.md",
+    "examples/plugin-fail-open/mcore.toml",
+    "examples/plugin-fail-open/plugins.mcore",
+    "examples/plugin-fail-open/score/main.mcore",
+    "crates/mcore-plugin/Cargo.toml",
+    "crates/mcore-plugin/src/lib.rs",
+    "crates/mcore-plugin-host/Cargo.toml",
+    "crates/mcore-plugin-host/src/main.rs",
+    "crates/mcore-reference-clap/Cargo.toml",
+    "crates/mcore-reference-clap/src/lib.rs",
     "tools/check_application_workflow.py",
     "tools/check_offline_render.py",
     "tools/check_arrangement_capture.py",
+    "tools/check_plugin_hosting.py",
     "tools/generate_example_asset.py",
 )
 
@@ -70,6 +82,16 @@ def check_text_files() -> None:
                 fail(f"{path.relative_to(ROOT)}:{line_number} has trailing whitespace")
 
 
+def check_toml_files() -> None:
+    for path in sorted(ROOT.rglob("*.toml")):
+        if "target" in path.parts:
+            continue
+        try:
+            tomllib.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+            fail(f"invalid TOML in {path.relative_to(ROOT)}: {error}")
+
+
 def check_example_manifest() -> None:
     manifest = (ROOT / "examples/first-pulse/mcore.toml").read_text(encoding="utf-8")
     required_fragments = (
@@ -96,6 +118,9 @@ def check_workspace_members() -> None:
         "crates/mcore-language",
         "crates/mcore-live",
         "crates/mcore-mixer",
+        "crates/mcore-plugin",
+        "crates/mcore-plugin-host",
+        "crates/mcore-reference-clap",
         "crates/mcore-project",
         "crates/mcore-render",
         "crates/mcore-scheduler",
@@ -337,14 +362,91 @@ def check_arrangement_capture_contract() -> None:
             fail(f"capture adapter lacks {dependency}")
 
 
+def check_plugin_hosting_contract() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    required_readme = (
+        "plugins.mcore",
+        "mcore-plugin-host",
+        "block-delayed dry bypass",
+        "plugin processed/bypassed/failed",
+        "examples/plugin-fail-open",
+    )
+    missing = [fragment for fragment in required_readme if fragment not in readme]
+    if missing:
+        fail("README lacks U12 contract: " + ", ".join(missing))
+
+    contract = (ROOT / "docs/plugin-hosting.md").read_text(encoding="utf-8")
+    required_contract = (
+        "PreparedPluginGraph",
+        "bounded SPSC",
+        "mcore-plugin-host",
+        "plugin_processed_nodes",
+        "precision=midi1",
+        "перезапуска",
+    )
+    missing = [fragment for fragment in required_contract if fragment not in contract]
+    if missing:
+        fail("plugin-hosting document lacks: " + ", ".join(missing))
+
+    plugin_source = (ROOT / "crates/mcore-plugin/src/lib.rs").read_text(encoding="utf-8")
+    for fragment in (
+        "#![forbid(unsafe_code)]",
+        "PreparedPluginGraph",
+        "RingBuffer::new",
+        "MCORE_PLUGIN_HOST",
+        "impl Drop for HostProcess",
+    ):
+        if fragment not in plugin_source:
+            fail(f"safe plugin bridge lacks {fragment}")
+
+    host_source = (ROOT / "crates/mcore-plugin-host/src/main.rs").read_text(
+        encoding="utf-8"
+    )
+    for fragment in (
+        "#![allow(unsafe_code)]",
+        "Symbol<'_, *const ClapPluginEntry>",
+        "Library::new",
+        "CLAP_PROCESS_SLEEP",
+    ):
+        if fragment not in host_source:
+            fail(f"isolated CLAP host lacks {fragment}")
+
+    scheduler_manifest = (ROOT / "crates/mcore-scheduler/Cargo.toml").read_text(
+        encoding="utf-8"
+    )
+    engine_manifest = (ROOT / "crates/mcore-engine/Cargo.toml").read_text(
+        encoding="utf-8"
+    )
+    host_manifest = (ROOT / "crates/mcore-plugin-host/Cargo.toml").read_text(
+        encoding="utf-8"
+    )
+    if "mcore-plugin" not in scheduler_manifest or "mcore-plugin" not in engine_manifest:
+        fail("scheduler and engine must share the prepared plugin graph")
+    if "libloading" not in host_manifest or "libloading" in engine_manifest:
+        fail("native plugin ABI must remain isolated in mcore-plugin-host")
+
+    example = (ROOT / "examples/plugin-fail-open/plugins.mcore").read_text(
+        encoding="utf-8"
+    )
+    for fragment in ("plugin absent clap", "plugin legacy lv2", "precision=midi1"):
+        if fragment not in example:
+            fail(f"fail-open example lacks {fragment}")
+
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    if "python3 tools/check_plugin_hosting.py" not in workflow:
+        fail("CI does not execute the plugin-hosting integration check")
+
+
 def main() -> None:
     check_required_files()
     check_text_files()
+    check_toml_files()
     check_example_manifest()
     check_workspace_members()
     check_executable_language_example()
     check_editor_sampler_materialization_contract()
     check_arrangement_capture_contract()
+    check_plugin_hosting_contract()
     check_realtime_output_contract()
     check_hot_reload_contract()
     check_mixer_automation_contract()

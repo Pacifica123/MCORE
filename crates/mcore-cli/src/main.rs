@@ -11,9 +11,12 @@ use mcore_domain::{
 use mcore_editor::{EditorOptions, serve};
 use mcore_engine::{HeadlessBackend, SineEngine};
 use mcore_live::{LiveEvent, LiveSession, LiveStartError, ReloadPolicy};
+use mcore_plugin::{PreparedPluginGraph, load_and_prepare as load_plugins};
 use mcore_project::{Diagnostic, LoadedProject, ProjectWatchEvent, ProjectWatcher, load_project};
 use mcore_render::{WavEncoding, WavRenderOptions, render_snapshot_to_wav};
-use mcore_scheduler::{ExecutionSnapshot, SampleRate, prepare_snapshot_with_assets_for_route};
+use mcore_scheduler::{
+    ExecutionSnapshot, SampleRate, prepare_snapshot_with_assets_plugins_for_route,
+};
 use std::env;
 use std::io;
 use std::path::PathBuf;
@@ -1397,13 +1400,16 @@ fn play_project(
         }
     };
     println!(
-        "STOP {} block(s), {} output frame(s), {} engine frame(s), {} note start(s), {} stolen voice(s), {} feedback clamp(s), {} underrun(s), {} completed loop(s){}",
+        "STOP {} block(s), {} output frame(s), {} engine frame(s), {} note start(s), {} stolen voice(s), {} feedback clamp(s), plugin processed/bypassed/failed {}/{}/{}, {} underrun(s), {} completed loop(s){}",
         report.counters.blocks,
         report.counters.output_frames,
         report.counters.engine_frames,
         report.counters.started_notes,
         report.counters.stolen_voices,
         report.counters.feedback_clamps,
+        report.counters.plugin_processed_nodes,
+        report.counters.plugin_bypassed_nodes,
+        report.counters.plugin_failed_nodes,
         report.counters.underruns,
         report.counters.completed_loops,
         if report.stopped { ", requested" } else { "" }
@@ -1426,7 +1432,15 @@ fn check_project(project: PathBuf) -> ExitCode {
                 eprintln!("audio assets rejected: {error}");
                 return ExitCode::FAILURE;
             }
+            let plugins = match load_plugins(project.root()) {
+                Ok(plugins) => plugins,
+                Err(error) => {
+                    eprintln!("plugin graph rejected: {error}");
+                    return ExitCode::FAILURE;
+                }
+            };
             print_summary(project.document());
+            print_plugin_graph(&plugins);
             ExitCode::SUCCESS
         }
         Err(diagnostics) => {
@@ -1444,11 +1458,14 @@ fn prepare_loaded_project(
 ) -> Result<ExecutionSnapshot, String> {
     let assets = load_and_prepare(project.root(), project.document(), sample_rate.get())
         .map_err(|error| format!("audio assets rejected: {error}"))?;
-    prepare_snapshot_with_assets_for_route(
+    let plugins =
+        load_plugins(project.root()).map_err(|error| format!("plugin graph rejected: {error}"))?;
+    prepare_snapshot_with_assets_plugins_for_route(
         project.document(),
         sample_rate,
         block_frames,
         assets,
+        plugins,
         route,
     )
     .map_err(|error| error.to_string())
@@ -1485,7 +1502,7 @@ fn probe_project(
         };
     print_schedule_summary(project.document(), &snapshot);
 
-    let mut engine = match SineEngine::new(Arc::new(snapshot), maximum_voices) {
+    let mut engine = match SineEngine::new_offline(Arc::new(snapshot), maximum_voices) {
         Ok(engine) => engine,
         Err(error) => {
             eprintln!("cannot create synth engine: {error}");
@@ -1507,13 +1524,16 @@ fn probe_project(
         }
     };
     println!(
-        "HEADLESS {} frame(s), peak {:.6}, rms {:.6}, started {} note(s), stolen {} voice(s), feedback clamp(s) {}, checksum {:016x}",
+        "HEADLESS {} frame(s), peak {:.6}, rms {:.6}, started {} note(s), stolen {} voice(s), feedback clamp(s) {}, plugin processed/bypassed/failed {}/{}/{}, checksum {:016x}",
         report.frames,
         report.peak,
         report.rms,
         report.started_notes,
         report.stolen_voices,
         report.feedback_clamps,
+        report.plugin_processed_nodes,
+        report.plugin_bypassed_nodes,
+        report.plugin_failed_nodes,
         report.checksum
     );
     ExitCode::SUCCESS
@@ -1581,7 +1601,7 @@ fn render_project(
         }
     };
     println!(
-        "WAV {} frame(s), {} byte(s), peak {:.6}, rms {:.6}, overload {} sample(s), clipped {} sample(s), started {} note(s), stolen {} voice(s), feedback clamp(s) {}, checksum {:016x}",
+        "WAV {} frame(s), {} byte(s), peak {:.6}, rms {:.6}, overload {} sample(s), clipped {} sample(s), started {} note(s), stolen {} voice(s), feedback clamp(s) {}, plugin processed/bypassed/failed {}/{}/{}, checksum {:016x}",
         report.output_frames,
         report.file_bytes,
         report.peak,
@@ -1591,6 +1611,9 @@ fn render_project(
         report.started_notes,
         report.stolen_voices,
         report.feedback_clamps,
+        report.plugin_processed_nodes,
+        report.plugin_bypassed_nodes,
+        report.plugin_failed_nodes,
         report.audio_checksum
     );
     ExitCode::SUCCESS
@@ -1614,6 +1637,7 @@ fn print_schedule_summary(document: &ProjectDocument, snapshot: &ExecutionSnapsh
         snapshot.mixer().automation().len(),
         snapshot.mixer().total_delay_frames()
     );
+    print_plugin_graph(snapshot.plugins());
     if let Some(arrangement) = snapshot.arrangement() {
         println!(
             "ARRANGEMENT {} route {:?}, {} section visit(s)",
@@ -1659,6 +1683,34 @@ fn print_schedule_summary(document: &ProjectDocument, snapshot: &ExecutionSnapsh
             last.start_frame(),
             last.end_frame(),
             last.frequency_hz()
+        );
+    }
+}
+
+fn print_plugin_graph(graph: &PreparedPluginGraph) {
+    println!("PLUGINS {} prepared node(s)", graph.nodes().len());
+    for node in graph.nodes() {
+        let availability = if node.present_at_prepare() {
+            "present"
+        } else {
+            "missing; fail-open bypass"
+        };
+        println!(
+            "  {}: {} {} [{}; precision={}]",
+            node.name(),
+            node.format(),
+            node.library_path().display(),
+            availability,
+            node.note_precision()
+        );
+    }
+    for notice in graph.precision_notices() {
+        eprintln!(
+            "warning: plugin {:?} uses {}; microtonal_loss={}, timing_loss={}",
+            notice.plugin_name,
+            notice.note_precision,
+            notice.loses_microtonal_precision,
+            notice.loses_sample_timing
         );
     }
 }
@@ -1741,6 +1793,9 @@ fn print_contracts() {
     println!("materialization: explicit events preserve source IDs and leave generators intact");
     println!("arrangement: one finite validated graph resolved before the audio callback");
     println!("bus capture: preallocated post-fader RAM loop with off-callback WAV publication");
+    println!(
+        "plugins: prepared post-master graph with isolated CLAP processes and fail-open bypass"
+    );
     println!("audio input: intentionally outside the product boundary");
     println!("built-in AI: intentionally absent");
 }

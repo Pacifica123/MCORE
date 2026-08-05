@@ -17,6 +17,9 @@ my-piece/
     optional-mapping.kbm
   assets/
     glass-hit.wav
+  plugins.mcore
+  plugins/
+    optional-effect.clap
   mcore.lock
 ```
 
@@ -24,6 +27,9 @@ my-piece/
 обязательным для проекта лишь после объявления `audio ... = wav(...)`.
 `tunings/` и lock-файл вводятся следующими патчами, которые начнут их
 использовать.
+
+`plugins.mcore` необязателен. Он появляется только у проекта со сторонней
+post-master plugin chain.
 
 Начиная с этапа `music-language-parser`, обязательные два файла реализованы.
 Parser manifest намеренно принимает только перечисленные ниже поля: неизвестное
@@ -94,6 +100,26 @@ sample rate сохраняется как метаданные подготов�
 конкретного исполнения или рендера. Без него используется `default` из
 документа. Поэтому повторяемая публикация должна фиксировать и route наряду с
 sample rate, block size и версией MCORE.
+
+## Плагины
+
+`plugins.mcore` использует отдельную малую грамматику:
+
+```text
+plugin prism clap "plugins/prism.clap" "org.example.prism"
+plugin legacy lv2 "plugins/legacy.so" "urn:example:legacy" precision=midi1
+```
+
+Путь project-relative и состоит только из normal components. Существующий
+бинарник canonicalize-ится до подготовки snapshot и обязан оставаться внутри
+корня проекта; в snapshot попадает canonical path, поэтому последующая подмена
+символической ссылки не меняет цель. Отсутствующий файл не является ошибкой
+загрузки проекта: узел сохраняется как fail-open bypass.
+
+Форматы `clap`, `lv2`, `vst3` являются стабильными adapter kinds. Текущий U12
+исполняет stereo CLAP effects; LV2/VST3 пока сохраняют graph/precision и
+работают bypass. `precision=midi1` либо `precision=none` явно фиксирует потерю
+микротональной и sample-time точности.
 
 ## Стабильные ID
 

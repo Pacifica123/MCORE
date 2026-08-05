@@ -17,7 +17,7 @@ post-fader захват внутренней шины в немедленный 
 
 Уже есть:
 
-- Cargo workspace из четырнадцати изолированных слоёв;
+- Cargo workspace из семнадцати изолированных слоёв;
 - точные сокращённые дроби для времени, темпа и интервалов;
 - независимые музыкальные часы и связи между ними;
 - высота как ступень строя, отношение/центы или частота, а не MIDI `0..127`;
@@ -90,9 +90,20 @@ post-fader захват внутренней шины в немедленный 
   немедленный возврат заранее выделенного RAM-буфера в mixer;
 - прямое превращение capture buffer в sampler asset без чтения файла;
 - необязательный атомарный project-local float32 WAV после остановки.
+- необязательный `plugins.mcore` и единый prepared post-master plugin graph;
+- отдельный `mcore-plugin-host`, являющийся единственной зоной стороннего CLAP
+  ABI и `unsafe`;
+- bounded SPSC bridge без ожидания процесса в callback;
+- block-delayed dry bypass в realtime при missing/crashed/late plugin;
+- числовые plugin processed/bypassed/failed diagnostics в realtime, headless и
+  WAV-отчётах;
+- явная фиксация note precision и предупреждение о потере microtonal/sample-time
+  точности для MIDI1/none adapters;
+- тестовый `mcore-reference-clap` и сквозная protocol/fail-open проверка.
 
-U11 и U15 завершены последовательно в одном срезе. Следующий этап roadmap —
-`plugin-hosting` (U12).
+U11 и U15 завершены последовательно в одном срезе. U12 добавил prepared
+plugin graph, изолированный CLAP host-process и fail-open bypass. LV2/VST3
+adapter kinds закреплены той же границей и остаются следующим расширением U12.
 
 ## Быстрая проверка
 
@@ -105,10 +116,13 @@ cargo test --workspace --all-targets
 python3 tools/check_contracts.py
 python3 tools/check_application_workflow.py
 python3 tools/check_arrangement_capture.py
+python3 tools/check_plugin_hosting.py
 cargo run -p mcore-cli -- contracts
 cargo run -p mcore-cli -- check examples/first-pulse
 cargo run -p mcore-cli -- probe examples/first-pulse
 cargo run -p mcore-cli -- probe examples/nonlinear-pulse --route full
+cargo run -p mcore-cli -- check examples/plugin-fail-open
+cargo run -p mcore-cli -- probe examples/plugin-fail-open
 cargo run -p mcore-cli -- render examples/first-pulse \
   --output /tmp/mcore-first-pulse.wav
 ```
@@ -182,6 +196,43 @@ cargo run -p mcore-cli -- capture-loop examples/nonlinear-pulse \
 transport. Готовый буфер напрямую становится `PreparedAudioAsset`; WAV
 необязателен и записывается атомарно только после остановки. Существующий файл
 требует `--force`.
+
+## Хостинг плагинов
+
+Необязательный `plugins.mcore` задаёт линейную post-master цепь:
+
+```text
+plugin prism clap "plugins/prism.clap" "org.example.prism"
+plugin legacy lv2 "plugins/legacy.so" "urn:example:legacy" precision=midi1
+```
+
+Manifest переводится в `PreparedPluginGraph` до запуска звука и входит в тот же
+`ExecutionSnapshot`, который используют `probe`, `render`, `play` и `live`.
+Основной процесс не открывает сторонние `.clap`: каждый исполняемый CLAP-узел
+получает отдельный `mcore-plugin-host`. Callback обменивается с worker через
+заранее выделенные bounded SPSC-очереди и никогда не ждёт child-процесс.
+
+Host должен лежать рядом с основным бинарником либо задаваться переменной
+`MCORE_PLUGIN_HOST`; release-пакет обязан устанавливать оба executable.
+
+Отсутствующий, поздний или упавший узел не отменяет загрузку проекта. В
+realtime он остаётся в graph как block-delayed dry bypass; offline renderer
+ждёт текущий ответ вне callback с ограниченным timeout и затем также уходит в
+dry bypass. Отчёты показывают `plugin processed/bypassed/failed`.
+Нормативный негативный пример:
+
+```bash
+cargo run -p mcore-cli -- check examples/plugin-fail-open
+cargo run -p mcore-cli -- probe examples/plugin-fail-open
+```
+
+U12 исполняет stereo CLAP effects. LV2/VST3 уже распознаются как adapter kinds,
+но до собственных adapters намеренно работают fail-open. `precision=midi1` и
+`precision=none` печатают явное предупреждение о потере микротональной и
+sample-time точности. Изменение plugin graph во время `live` требует рестарта,
+поскольку process creation и ABI init запрещены в callback.
+
+Подробный контракт: [`docs/plugin-hosting.md`](docs/plugin-hosting.md).
 
 ## Офлайн-рендер
 

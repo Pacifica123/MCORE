@@ -179,6 +179,9 @@ pub struct RealtimeCounterSnapshot {
     pub captured_frames: u64,
     pub looped_capture_frames: u64,
     pub completed_capture_loops: u64,
+    pub plugin_processed_nodes: u64,
+    pub plugin_bypassed_nodes: u64,
+    pub plugin_failed_nodes: u64,
     pub completed_loops: u64,
     pub applied_reloads: u64,
     pub boundary_fallbacks: u64,
@@ -197,6 +200,9 @@ pub(crate) struct RealtimeCounters {
     captured_frames: AtomicU64,
     looped_capture_frames: AtomicU64,
     completed_capture_loops: AtomicU64,
+    plugin_processed_nodes: AtomicU64,
+    plugin_bypassed_nodes: AtomicU64,
+    plugin_failed_nodes: AtomicU64,
     completed_loops: AtomicU64,
     applied_reloads: AtomicU64,
     boundary_fallbacks: AtomicU64,
@@ -221,6 +227,12 @@ impl RealtimeCounters {
             .fetch_add(report.looped_capture_frames, Ordering::Relaxed);
         self.completed_capture_loops
             .fetch_add(report.completed_capture_loops, Ordering::Relaxed);
+        self.plugin_processed_nodes
+            .fetch_add(report.plugin_processed_nodes, Ordering::Relaxed);
+        self.plugin_bypassed_nodes
+            .fetch_add(report.plugin_bypassed_nodes, Ordering::Relaxed);
+        self.plugin_failed_nodes
+            .fetch_add(report.plugin_failed_nodes, Ordering::Relaxed);
         self.completed_loops
             .fetch_add(report.completed_loops, Ordering::Relaxed);
         self.applied_reloads
@@ -256,6 +268,9 @@ impl RealtimeCounters {
             captured_frames: self.captured_frames.load(Ordering::Relaxed),
             looped_capture_frames: self.looped_capture_frames.load(Ordering::Relaxed),
             completed_capture_loops: self.completed_capture_loops.load(Ordering::Relaxed),
+            plugin_processed_nodes: self.plugin_processed_nodes.load(Ordering::Relaxed),
+            plugin_bypassed_nodes: self.plugin_bypassed_nodes.load(Ordering::Relaxed),
+            plugin_failed_nodes: self.plugin_failed_nodes.load(Ordering::Relaxed),
             completed_loops: self.completed_loops.load(Ordering::Relaxed),
             applied_reloads: self.applied_reloads.load(Ordering::Relaxed),
             boundary_fallbacks: self.boundary_fallbacks.load(Ordering::Relaxed),

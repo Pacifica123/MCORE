@@ -119,6 +119,9 @@ pub struct RenderReport {
     pub started_notes: u64,
     pub stolen_voices: u64,
     pub feedback_clamps: u64,
+    pub plugin_processed_nodes: u64,
+    pub plugin_bypassed_nodes: u64,
+    pub plugin_failed_nodes: u64,
     pub audio_checksum: u64,
 }
 
@@ -169,8 +172,8 @@ pub fn render_snapshot_to_wav(
     }
     let mut left = vec![0.0f32; block_frames];
     let mut right = vec![0.0f32; block_frames];
-    let mut engine =
-        SineEngine::new(snapshot, options.maximum_voices).map_err(WavRenderError::Engine)?;
+    let mut engine = SineEngine::new_offline(snapshot, options.maximum_voices)
+        .map_err(WavRenderError::Engine)?;
     let mut remaining = output_frames;
     let mut accumulator = RenderAccumulator::new(options.encoding);
 
@@ -183,6 +186,9 @@ pub fn render_snapshot_to_wav(
         accumulator.started_notes += report.started_notes;
         accumulator.stolen_voices += report.stolen_voices;
         accumulator.feedback_clamps += report.feedback_clamps;
+        accumulator.plugin_processed_nodes += report.plugin_processed_nodes;
+        accumulator.plugin_bypassed_nodes += report.plugin_bypassed_nodes;
+        accumulator.plugin_failed_nodes += report.plugin_failed_nodes;
 
         for (frame_index, (left_sample, right_sample)) in
             left[..frames].iter().zip(&right[..frames]).enumerate()
@@ -225,6 +231,9 @@ pub fn render_snapshot_to_wav(
         started_notes: accumulator.started_notes,
         stolen_voices: accumulator.stolen_voices,
         feedback_clamps: accumulator.feedback_clamps,
+        plugin_processed_nodes: accumulator.plugin_processed_nodes,
+        plugin_bypassed_nodes: accumulator.plugin_bypassed_nodes,
+        plugin_failed_nodes: accumulator.plugin_failed_nodes,
         audio_checksum: accumulator.checksum,
     })
 }
@@ -350,6 +359,9 @@ struct RenderAccumulator {
     started_notes: u64,
     stolen_voices: u64,
     feedback_clamps: u64,
+    plugin_processed_nodes: u64,
+    plugin_bypassed_nodes: u64,
+    plugin_failed_nodes: u64,
     checksum: u64,
 }
 
@@ -364,6 +376,9 @@ impl RenderAccumulator {
             started_notes: 0,
             stolen_voices: 0,
             feedback_clamps: 0,
+            plugin_processed_nodes: 0,
+            plugin_bypassed_nodes: 0,
+            plugin_failed_nodes: 0,
             checksum: FNV_OFFSET_BASIS,
         }
     }

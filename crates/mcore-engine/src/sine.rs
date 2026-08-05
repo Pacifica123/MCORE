@@ -1,6 +1,7 @@
 use mcore_capture::CaptureProcessor;
 use mcore_domain::InstrumentKind;
 use mcore_mixer::{MixerConfigError, MixerRuntime, StereoFrame};
+use mcore_plugin::{PluginGraphRuntime, PluginRuntimeConfigError};
 use mcore_scheduler::ExecutionSnapshot;
 use std::error::Error;
 use std::f64::consts::TAU;
@@ -46,6 +47,7 @@ pub struct SineEngine {
     snapshot: Arc<ExecutionSnapshot>,
     voices: Vec<Voice>,
     mixer: MixerRuntime,
+    plugins: PluginGraphRuntime,
     next_note: usize,
     frame: i64,
     stolen_voices: u64,
@@ -56,15 +58,45 @@ impl SineEngine {
         snapshot: Arc<ExecutionSnapshot>,
         maximum_voices: usize,
     ) -> Result<Self, EngineConfigError> {
+        Self::new_with_plugin_mode(snapshot, maximum_voices, false)
+    }
+
+    pub fn new_offline(
+        snapshot: Arc<ExecutionSnapshot>,
+        maximum_voices: usize,
+    ) -> Result<Self, EngineConfigError> {
+        Self::new_with_plugin_mode(snapshot, maximum_voices, true)
+    }
+
+    fn new_with_plugin_mode(
+        snapshot: Arc<ExecutionSnapshot>,
+        maximum_voices: usize,
+        offline_plugins: bool,
+    ) -> Result<Self, EngineConfigError> {
         if maximum_voices == 0 {
             return Err(EngineConfigError::ZeroVoices);
         }
 
         let mixer = MixerRuntime::new(snapshot.mixer()).map_err(EngineConfigError::Mixer)?;
+        let plugins = if offline_plugins {
+            PluginGraphRuntime::new_offline(
+                snapshot.plugins(),
+                snapshot.sample_rate().get(),
+                snapshot.block_frames(),
+            )
+        } else {
+            PluginGraphRuntime::new(
+                snapshot.plugins(),
+                snapshot.sample_rate().get(),
+                snapshot.block_frames(),
+            )
+        }
+        .map_err(EngineConfigError::Plugins)?;
         let mut engine = Self {
             snapshot,
             voices: vec![Voice::default(); maximum_voices],
             mixer,
+            plugins,
             next_note: 0,
             frame: 0,
             stolen_voices: 0,
@@ -109,11 +141,15 @@ impl SineEngine {
                 replacement: snapshot.block_frames(),
             });
         }
+        if snapshot.plugins() != self.snapshot.plugins() {
+            return Err(SnapshotSwapError::PluginGraphMismatch);
+        }
 
         let previous = std::mem::replace(&mut self.snapshot, snapshot);
         self.voices.fill(Voice::default());
         self.next_note = 0;
         self.mixer.reset(self.snapshot.mixer());
+        self.plugins.reset();
         self.prepare_current_frame();
         Ok(previous)
     }
@@ -238,6 +274,7 @@ impl SineEngine {
             self.frame += 1;
         }
 
+        let plugin_report = self.plugins.process_stereo(left, right);
         Ok(ProcessReport {
             frames: left.len(),
             started_notes,
@@ -256,6 +293,9 @@ impl SineEngine {
                 .as_deref()
                 .map_or(0, CaptureProcessor::completed_loops)
                 .saturating_sub(capture_loops_before),
+            plugin_processed_nodes: plugin_report.processed_nodes,
+            plugin_bypassed_nodes: plugin_report.bypassed_nodes,
+            plugin_failed_nodes: plugin_report.failed_nodes,
         })
     }
 
@@ -265,6 +305,7 @@ impl SineEngine {
         self.frame = 0;
         self.stolen_voices = 0;
         self.mixer.reset(self.snapshot.mixer());
+        self.plugins.reset();
         self.prepare_current_frame();
     }
 
@@ -361,6 +402,7 @@ impl SineEngine {
 pub enum EngineConfigError {
     ZeroVoices,
     Mixer(MixerConfigError),
+    Plugins(PluginRuntimeConfigError),
 }
 
 impl fmt::Display for EngineConfigError {
@@ -368,6 +410,7 @@ impl fmt::Display for EngineConfigError {
         match self {
             Self::ZeroVoices => write!(formatter, "maximum voice count must be greater than zero"),
             Self::Mixer(error) => error.fmt(formatter),
+            Self::Plugins(error) => error.fmt(formatter),
         }
     }
 }
@@ -378,6 +421,7 @@ impl Error for EngineConfigError {}
 pub enum SnapshotSwapError {
     SampleRateMismatch { current: u32, replacement: u32 },
     BlockSizeMismatch { current: usize, replacement: usize },
+    PluginGraphMismatch,
 }
 
 impl fmt::Display for SnapshotSwapError {
@@ -397,6 +441,10 @@ impl fmt::Display for SnapshotSwapError {
                 formatter,
                 "cannot replace a {current}-frame mixer snapshot with a {replacement}-frame snapshot"
             ),
+            Self::PluginGraphMismatch => write!(
+                formatter,
+                "cannot replace the prepared plugin graph inside the audio callback; restart the realtime session"
+            ),
         }
     }
 }
@@ -410,6 +458,7 @@ pub enum ProcessError {
     TimelineOverflow,
     SnapshotSampleRateMismatch { current: u32, replacement: u32 },
     SnapshotBlockSizeMismatch { current: usize, replacement: usize },
+    SnapshotPluginGraphMismatch,
 }
 
 impl fmt::Display for ProcessError {
@@ -439,6 +488,10 @@ impl fmt::Display for ProcessError {
                 formatter,
                 "realtime snapshot block mismatch: current={current} frames, replacement={replacement} frames"
             ),
+            Self::SnapshotPluginGraphMismatch => write!(
+                formatter,
+                "realtime plugin graph changed; restart the session to rebuild isolated hosts"
+            ),
         }
     }
 }
@@ -462,6 +515,7 @@ impl From<SnapshotSwapError> for ProcessError {
                 current,
                 replacement,
             },
+            SnapshotSwapError::PluginGraphMismatch => Self::SnapshotPluginGraphMismatch,
         }
     }
 }
@@ -476,6 +530,9 @@ pub struct ProcessReport {
     pub captured_frames: u64,
     pub looped_capture_frames: u64,
     pub completed_capture_loops: u64,
+    pub plugin_processed_nodes: u64,
+    pub plugin_bypassed_nodes: u64,
+    pub plugin_failed_nodes: u64,
 }
 
 #[cfg(test)]

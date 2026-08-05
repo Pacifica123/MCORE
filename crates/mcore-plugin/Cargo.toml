@@ -1,0 +1,14 @@
+[package]
+name = "mcore-plugin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Prepared plugin graph, process bridge, and fail-open runtime for MCORE"
+publish = false
+
+[dependencies]
+rtrb = "=0.3.4"
+
+[lints]
+workspace = true

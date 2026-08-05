@@ -19,6 +19,7 @@ use mcore_domain::{
     EventId, InstrumentId, InstrumentKind, ProjectDocument, Rational, RationalError, SectionId,
     TrackId, UnitValue,
 };
+use mcore_plugin::PreparedPluginGraph;
 pub use mixer::{
     MAX_AUTOMATION_LANES, MAX_DELAY_FRAMES, MAX_MIXER_BUSES, MAX_MIXER_PARAMETERS,
     MAX_MIXER_ROUTES, MixerSnapshot, ParameterIndex, PreparedAutomationLane,
@@ -152,6 +153,7 @@ pub struct ExecutionSnapshot {
     clock_boundaries: Vec<ClockBoundaryGrid>,
     mixer: MixerSnapshot,
     assets: PreparedAssetBank,
+    plugins: PreparedPluginGraph,
     arrangement: Option<PreparedArrangement>,
     first_frame: Option<i64>,
     end_frame: Option<i64>,
@@ -176,6 +178,10 @@ impl ExecutionSnapshot {
 
     pub const fn assets(&self) -> &PreparedAssetBank {
         &self.assets
+    }
+
+    pub const fn plugins(&self) -> &PreparedPluginGraph {
+        &self.plugins
     }
 
     pub const fn arrangement(&self) -> Option<&PreparedArrangement> {
@@ -352,6 +358,24 @@ pub fn prepare_snapshot_with_assets_for_route(
     assets: PreparedAssetBank,
     route: Option<&str>,
 ) -> Result<ExecutionSnapshot, ScheduleError> {
+    prepare_snapshot_with_assets_plugins_for_route(
+        document,
+        sample_rate,
+        block_frames,
+        assets,
+        PreparedPluginGraph::empty(),
+        route,
+    )
+}
+
+pub fn prepare_snapshot_with_assets_plugins_for_route(
+    document: &ProjectDocument,
+    sample_rate: SampleRate,
+    block_frames: usize,
+    assets: PreparedAssetBank,
+    plugins: PreparedPluginGraph,
+    route: Option<&str>,
+) -> Result<ExecutionSnapshot, ScheduleError> {
     document
         .validate()
         .map_err(ScheduleError::InvalidDocument)?;
@@ -489,6 +513,7 @@ pub fn prepare_snapshot_with_assets_for_route(
         clock_boundaries,
         mixer,
         assets,
+        plugins,
         arrangement: resolved.arrangement,
         first_frame,
         end_frame,

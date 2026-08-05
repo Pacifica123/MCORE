@@ -12,9 +12,10 @@ use mcore_audio::{
     ReloadReceiver, StopToken, reload_channel,
 };
 use mcore_domain::ClockId;
+use mcore_plugin::{PluginManifestError, PreparedPluginGraph, load_and_prepare as load_plugins};
 use mcore_project::{Diagnostic, LoadedProject, ProjectWatchEvent, ProjectWatcher};
 use mcore_scheduler::{
-    ExecutionSnapshot, SampleRate, ScheduleError, prepare_snapshot_with_assets_for_route,
+    ExecutionSnapshot, SampleRate, ScheduleError, prepare_snapshot_with_assets_plugins_for_route,
 };
 use std::error::Error;
 use std::fmt;
@@ -183,12 +184,15 @@ impl LiveSession {
             sample_rate.get(),
         )
         .map_err(LiveStartError::Assets)?;
+        let initial_plugins =
+            load_plugins(initial_project.root()).map_err(LiveStartError::Plugins)?;
         let initial_snapshot = Arc::new(
-            prepare_snapshot_with_assets_for_route(
+            prepare_snapshot_with_assets_plugins_for_route(
                 initial_project.document(),
                 sample_rate,
                 block_frames,
                 initial_assets,
+                initial_plugins.clone(),
                 route.as_deref(),
             )
             .map_err(LiveStartError::Schedule)?,
@@ -206,6 +210,7 @@ impl LiveSession {
                     sample_rate,
                     block_frames,
                     route,
+                    plugin_graph: initial_plugins,
                     boundary: worker_boundary,
                     poll_interval,
                     stop: worker_stop,
@@ -280,6 +285,7 @@ struct WorkerContext {
     sample_rate: SampleRate,
     block_frames: usize,
     route: Option<String>,
+    plugin_graph: PreparedPluginGraph,
     boundary: ReloadBoundary,
     poll_interval: Duration,
     stop: StopToken,
@@ -291,6 +297,7 @@ fn run_worker(mut watcher: ProjectWatcher, mut publisher: ReloadPublisher, conte
         sample_rate,
         block_frames,
         route,
+        plugin_graph,
         boundary,
         poll_interval,
         stop,
@@ -316,14 +323,25 @@ fn run_worker(mut watcher: ProjectWatcher, mut publisher: ReloadPublisher, conte
                 )
                 .map_err(|error| error.to_string())
                 .and_then(|assets| {
-                    prepare_snapshot_with_assets_for_route(
-                        watcher.last_good().document(),
-                        sample_rate,
-                        block_frames,
-                        assets,
-                        route.as_deref(),
-                    )
-                    .map_err(|error| error.to_string())
+                    load_plugins(watcher.last_good().root())
+                        .map_err(|error| error.to_string())
+                        .and_then(|plugins| {
+                            if plugins != plugin_graph {
+                                return Err(
+                                    "plugin graph changed; restart live playback to rebuild isolated hosts"
+                                        .to_owned(),
+                                );
+                            }
+                            prepare_snapshot_with_assets_plugins_for_route(
+                                watcher.last_good().document(),
+                                sample_rate,
+                                block_frames,
+                                assets,
+                                plugins,
+                                route.as_deref(),
+                            )
+                            .map_err(|error| error.to_string())
+                        })
                 });
                 match snapshot {
                     Ok(snapshot) => {
@@ -429,6 +447,7 @@ pub enum LiveStartError {
     ZeroPollInterval,
     Project(Vec<Diagnostic>),
     Assets(AssetError),
+    Plugins(PluginManifestError),
     Schedule(ScheduleError),
     Reload(ReloadConfigError),
     NoClockForBoundary,
@@ -448,6 +467,7 @@ impl fmt::Display for LiveStartError {
                 )
             }
             Self::Assets(error) => write!(formatter, "initial audio assets rejected: {error}"),
+            Self::Plugins(error) => write!(formatter, "initial plugin graph rejected: {error}"),
             Self::Schedule(error) => write!(formatter, "initial schedule rejected: {error}"),
             Self::Reload(error) => write!(formatter, "invalid live reload configuration: {error}"),
             Self::NoClockForBoundary => {
@@ -468,6 +488,7 @@ impl Error for LiveStartError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Assets(error) => Some(error),
+            Self::Plugins(error) => Some(error),
             Self::Schedule(error) => Some(error),
             Self::Reload(error) => Some(error),
             Self::Worker(error) => Some(error),

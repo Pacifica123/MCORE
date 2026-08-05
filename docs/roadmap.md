@@ -145,7 +145,7 @@ roadmap все остальные пункты U.
 | U09 | Микшер, маршрутизация и автоматизация | да | завершено этапом 6 |
 | U10 | Timeline, Pattern Editor и Piano Roll | нет | общий API и первый Pattern Editor завершены этапом 8 |
 | U11 | Нелинейный граф частей композиции | нет | завершено этапом 11 |
-| U12 | CLAP, LV2 и VST3 | нет | запланировано |
+| U12 | CLAP, LV2 и VST3 | нет | CLAP process boundary завершена этапом 13; LV2/VST3 adapters следуют через неё |
 | U13 | Редактируемая 3D-визуализация | нет | запланировано |
 | U14 | Материализация процедурного результата | нет | завершено этапом 10 |
 | U15 | Запись внутренней шины в немедленный луп | нет | завершено этапом 12 |
@@ -207,7 +207,9 @@ feedback, realtime и offline пути.
 ## Продолжение U
 
 U11 и U15 выполнены одним атомарным devctl-патчем в указанной пользователем
-последовательности. Следующий оставшийся этап — `plugin-hosting` (U12).
+последовательности. Этап `plugin-hosting` (U12) завершил безопасную process
+boundary и первый CLAP adapter. Следующие расширения — LV2/VST3 adapters той
+же модели и затем U16.
 
 ### 11. `nonlinear-arrangement-graph` — U11
 
@@ -242,12 +244,23 @@ sample master/выбранной bus и со следующего sample цик�
 
 ### 13. `plugin-hosting` — U12
 
-Сначала стабильная граница плагин-процесса и CLAP; затем адаптеры LV2 и VST3.
+Статус: базовый этап завершён.
+
+Стабильная process boundary и CLAP adapter реализованы первыми; adapter kinds
+LV2/VST3 закреплены в manifest/snapshot и до реализации исполняются fail-open.
 Ограниченные MIDI-плагины получают явное сообщение о потере микротональной или
 временной точности.
 
-Критерий выхода: отсутствующий или упавший плагин не мешает открыть проект, а
-offline и realtime пути используют один подготовленный plugin graph.
+Результат: необязательный `plugins.mcore` готовится в составе
+`ExecutionSnapshot`; сторонний CLAP ABI загружается только отдельным
+`mcore-plugin-host`; bounded SPSC bridge не блокирует callback; missing/crashed
+узел сохраняется как block-delayed dry bypass в realtime и bounded-timeout dry
+bypass в offline render с числовыми diagnostics.
+
+Критерий выхода выполнен: отсутствующий или упавший плагин не мешает открыть
+проект, а offline и realtime пути используют один подготовленный plugin graph.
+`mcore-reference-clap` и `tools/check_plugin_hosting.py` проверяют реальный ABI
+process, активную offline-обработку и fail-open сценарий.
 
 ### 14. `spatial-audio-and-ambisonics` — U16
 

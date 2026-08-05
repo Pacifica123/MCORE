@@ -13,13 +13,16 @@ flowchart TD
     K["WAV-ассеты"] --> L["Подготовленный каталог"]
     C --> D["Планировщик"]
     L --> D
+    P["plugins.mcore"] --> Q["Prepared plugin graph"]
+    Q --> D
     D --> E["Неизменяемый снимок исполнения"]
     E --> F["Общий synth / sampler / mixer DSP"]
     M["Arrangement route"] --> D
     F --> N["RAM bus capture / loop"]
     N --> F
-    F --> G["PipeWire / JACK"]
-    F --> H["Offline WAV"]
+    F --> R["Изолированные CLAP host-процессы"]
+    R --> G["PipeWire / JACK"]
+    R --> H["Offline WAV"]
 ```
 
 Всё до снимка исполнения работает в обычных потоках и может выделять память,
@@ -166,6 +169,14 @@ Sampler-голос получает только числовой индекс �
 остановки backend возвращает владение буфером обычному потоку: там он может
 быть перемещён в sampler asset и независимо записан как WAV.
 
+`mcore-plugin` готовит project-local `plugins.mcore` и исполняет линейную
+post-master цепь через заранее выделенные stereo-блоки и bounded SPSC-очереди.
+Основной процесс не загружает сторонний ABI. Каждый CLAP-узел принадлежит
+отдельному `mcore-plugin-host`; missing, late или crashed узел остаётся в
+снимке и даёт block-delayed dry bypass в realtime. Offline renderer ждёт ответ
+вне callback с ограниченным timeout. LV2/VST3 используют ту же adapter границу,
+но в текущем U12 ещё не исполняются.
+
 ### 6. Live
 
 `mcore-live` соединяет watcher с transport, не меняя направление зависимостей:
@@ -238,12 +249,13 @@ render являются клиентами ядра. Ни один UI не ст�
 mcore-cli -> project/language -> domain
 mcore-editor -> application -> project/language -> domain
 mcore-application -> project/language -> domain
-mcore-cli -> headless-backend -> engine -> mixer/scheduler -> domain
-mcore-cli -> audio -> engine -> mixer/scheduler -> domain
+mcore-cli -> headless-backend -> engine -> plugin/mixer/scheduler -> domain
+mcore-cli -> audio -> engine -> plugin/mixer/scheduler -> domain
 mcore-cli -> audio -> engine -> capture/assets/domain
 mcore-cli -> live -> project/assets/audio/scheduler -> domain
 mcore-cli -> render -> assets/engine/scheduler -> domain
 mcore-scheduler -> assets/domain
+mcore-plugin-host -> plugin
 ```
 
 Обратные зависимости запрещены: `domain` не импортирует engine, а engine не
@@ -257,7 +269,7 @@ mcore-scheduler -> assets/domain
 4. Случайный процесс получает сохранённый seed.
 5. Новый снимок либо целиком принят, либо целиком отвергнут.
 6. Звуковой callback не ждёт компилятор, файловый watcher или UI.
-7. Сломанный внешний модуль в будущем изолируется процессом.
+7. Сломанный внешний модуль изолируется отдельным процессом.
 8. Отсутствующий модуль не мешает открыть и исследовать остальной проект.
 
 ## Текущие crate
@@ -274,6 +286,10 @@ mcore-scheduler -> assets/domain
 - `mcore-scheduler` — clock map, sample schedule, tuning resolution и
   неизменяемый execution snapshot, числовые параметры и подготовленный граф;
 - `mcore-mixer` — предвыделенные шины, маршруты, automation и feedback delay;
+- `mcore-plugin` — prepared plugin graph, bounded process bridge и fail-open
+  runtime без стороннего ABI в основном процессе;
+- `mcore-plugin-host` — единственная CLAP ABI/unsafe-зона;
+- `mcore-reference-clap` — детерминированный тестовый CLAP effect;
 - `mcore-engine` — предвыделенные sine/sampler-голоса, mixer runtime и headless
   backend;
 - `mcore-audio` — transport, общий output trait, PipeWire/JACK и атомарные

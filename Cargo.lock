@@ -121,6 +121,7 @@ dependencies = [
  "mcore-editor",
  "mcore-engine",
  "mcore-live",
+ "mcore-plugin",
  "mcore-project",
  "mcore-render",
  "mcore-scheduler",
@@ -145,6 +146,7 @@ dependencies = [
  "mcore-capture",
  "mcore-domain",
  "mcore-mixer",
+ "mcore-plugin",
  "mcore-scheduler",
 ]
 
@@ -163,6 +165,7 @@ dependencies = [
  "mcore-audio",
  "mcore-domain",
  "mcore-engine",
+ "mcore-plugin",
  "mcore-project",
  "mcore-scheduler",
 ]
@@ -176,12 +179,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "mcore-plugin"
+version = "0.1.0"
+dependencies = [
+ "rtrb",
+]
+
+[[package]]
+name = "mcore-plugin-host"
+version = "0.1.0"
+dependencies = [
+ "libloading",
+ "mcore-plugin",
+]
+
+[[package]]
 name = "mcore-project"
 version = "0.1.0"
 dependencies = [
  "mcore-domain",
  "mcore-language",
 ]
+
+[[package]]
+name = "mcore-reference-clap"
+version = "0.1.0"
 
 [[package]]
 name = "mcore-render"
@@ -198,6 +220,7 @@ version = "0.1.0"
 dependencies = [
  "mcore-assets",
  "mcore-domain",
+ "mcore-plugin",
 ]
 
 [[package]]

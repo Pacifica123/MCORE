@@ -44,6 +44,9 @@ impl HeadlessBackend {
         let mut checksum = FNV_OFFSET_BASIS;
         let mut started_notes = 0u64;
         let mut feedback_clamps = 0u64;
+        let mut plugin_processed_nodes = 0u64;
+        let mut plugin_bypassed_nodes = 0u64;
+        let mut plugin_failed_nodes = 0u64;
         let stolen_before = engine.stolen_voices();
 
         while remaining > 0 {
@@ -52,6 +55,9 @@ impl HeadlessBackend {
             let report = engine.process_block(&mut self.left[..block], &mut self.right[..block])?;
             started_notes += report.started_notes;
             feedback_clamps += report.feedback_clamps;
+            plugin_processed_nodes += report.plugin_processed_nodes;
+            plugin_bypassed_nodes += report.plugin_bypassed_nodes;
+            plugin_failed_nodes += report.plugin_failed_nodes;
 
             for (left, right) in self.left[..block].iter().zip(&self.right[..block]) {
                 peak = peak.max(left.abs()).max(right.abs());
@@ -81,6 +87,9 @@ impl HeadlessBackend {
             started_notes,
             stolen_voices: engine.stolen_voices() - stolen_before,
             feedback_clamps,
+            plugin_processed_nodes,
+            plugin_bypassed_nodes,
+            plugin_failed_nodes,
         })
     }
 }
@@ -102,6 +111,9 @@ pub struct HeadlessReport {
     pub started_notes: u64,
     pub stolen_voices: u64,
     pub feedback_clamps: u64,
+    pub plugin_processed_nodes: u64,
+    pub plugin_bypassed_nodes: u64,
+    pub plugin_failed_nodes: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

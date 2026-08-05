@@ -31,6 +31,8 @@ jobs:
         run: cargo test -p mcore-audio --features jack-backend --lib
       - name: Repository contracts
         run: python3 tools/check_contracts.py
+      - name: Isolated CLAP and fail-open contract
+        run: python3 tools/check_plugin_hosting.py
       - name: Parse normative project
         run: cargo run --quiet -p mcore-cli -- check examples/first-pulse
       - name: Probe scheduler and synth

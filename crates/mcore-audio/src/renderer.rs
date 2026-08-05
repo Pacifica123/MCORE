@@ -24,6 +24,9 @@ pub struct RenderBlockReport {
     pub captured_frames: u64,
     pub looped_capture_frames: u64,
     pub completed_capture_loops: u64,
+    pub plugin_processed_nodes: u64,
+    pub plugin_bypassed_nodes: u64,
+    pub plugin_failed_nodes: u64,
     pub completed_loops: u64,
     pub applied_reloads: u64,
     pub boundary_fallbacks: u64,
@@ -128,6 +131,9 @@ impl RealtimeRenderer {
         let mut captured_frames = 0u64;
         let mut looped_capture_frames = 0u64;
         let mut completed_capture_loops = 0u64;
+        let mut plugin_processed_nodes = 0u64;
+        let mut plugin_bypassed_nodes = 0u64;
+        let mut plugin_failed_nodes = 0u64;
         let mut completed_loops = 0u64;
         let mut reload_state = ReloadBlockState::default();
 
@@ -197,6 +203,9 @@ impl RealtimeRenderer {
             captured_frames += report.captured_frames;
             looped_capture_frames += report.looped_capture_frames;
             completed_capture_loops += report.completed_capture_loops;
+            plugin_processed_nodes += report.plugin_processed_nodes;
+            plugin_bypassed_nodes += report.plugin_bypassed_nodes;
+            plugin_failed_nodes += report.plugin_failed_nodes;
             offset = end;
         }
 
@@ -222,6 +231,9 @@ impl RealtimeRenderer {
             captured_frames,
             looped_capture_frames,
             completed_capture_loops,
+            plugin_processed_nodes,
+            plugin_bypassed_nodes,
+            plugin_failed_nodes,
             completed_loops,
             applied_reloads: reload_state.applied,
             boundary_fallbacks: reload_state.boundary_fallbacks,
