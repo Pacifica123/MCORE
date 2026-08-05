@@ -149,7 +149,7 @@ roadmap все остальные пункты U.
 | U13 | Редактируемая 3D-визуализация | нет | запланировано |
 | U14 | Материализация процедурного результата | нет | завершено этапом 10 |
 | U15 | Запись внутренней шины в немедленный луп | нет | завершено этапом 12 |
-| U16 | Пространственная сцена и Ambisonics | нет | запланировано |
+| U16 | Пространственная сцена и Ambisonics | нет | завершено этапом 14 |
 
 ## Продолжение U после первого среза
 
@@ -208,8 +208,8 @@ feedback, realtime и offline пути.
 
 U11 и U15 выполнены одним атомарным devctl-патчем в указанной пользователем
 последовательности. Этап `plugin-hosting` (U12) завершил безопасную process
-boundary и первый CLAP adapter. Следующие расширения — LV2/VST3 adapters той
-же модели и затем U16.
+boundary и первый CLAP adapter. Этап U16 затем добавил пространственную сцену
+и общий realtime/offline decoder path. LV2/VST3 остаются расширениями U12.
 
 ### 11. `nonlinear-arrangement-graph` — U11
 
@@ -264,11 +264,20 @@ process, активную offline-обработку и fail-open сценари
 
 ### 14. `spatial-audio-and-ambisonics` — U16
 
-Пространственные шины, Ambisonics и явный decode в stereo, binaural либо
-многоканальный выход. Обычный stereo-проект остаётся допустимым.
+Статус: завершён.
 
-Критерий выхода: одна пространственная сцена одинаково проходит realtime и
-offline пути при выбранном decoder.
+Пространственные post-fader bus sources, first-order Ambisonics и явный decode
+в stereo, binaural, FOA либо 5.1. Обычный stereo-проект без `spatial.mcore`
+остаётся побайтно совместимым passthrough.
+
+Результат: `mcore-spatial` загружает отдельную сцену, scheduler разрешает bus ID
+и заранее вычисляет FOA AmbiX coefficients, engine использует allocation-stable
+interleaved output. PipeWire и offline WAV принимают 2/4/6 channels; JACK
+явно ограничен stereo. Изменение spatial geometry в live требует restart.
+
+Критерий выхода выполнен: `examples/spatial-orbit` через один snapshot и engine
+рендерится в stereo, binaural, FOA и 5.1; `tools/check_spatial_audio.py`
+проверяет channel geometry и ненулевой результат.
 
 ### 15. `editable-3d-music-view` — U13
 

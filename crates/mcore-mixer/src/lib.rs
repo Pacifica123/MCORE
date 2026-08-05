@@ -55,6 +55,7 @@ pub struct MixerFrameReport {
 
 pub struct MixerRuntime {
     bus_frames: Vec<StereoFrame>,
+    post_fader_bus_frames: Vec<StereoFrame>,
     parameter_values: Vec<f32>,
     lane_cursors: Vec<usize>,
     route_cursors: Vec<usize>,
@@ -67,6 +68,7 @@ impl MixerRuntime {
         validate_snapshot(snapshot)?;
         let mut runtime = Self {
             bus_frames: vec![StereoFrame::ZERO; MAX_MIXER_BUSES],
+            post_fader_bus_frames: vec![StereoFrame::ZERO; MAX_MIXER_BUSES],
             parameter_values: vec![0.0; MAX_MIXER_PARAMETERS],
             lane_cursors: vec![0; MAX_AUTOMATION_LANES],
             route_cursors: vec![0; MAX_MIXER_ROUTES],
@@ -80,6 +82,7 @@ impl MixerRuntime {
     pub fn reset(&mut self, snapshot: &MixerSnapshot) {
         debug_assert!(validate_snapshot(snapshot).is_ok());
         self.bus_frames[..snapshot.buses().len()].fill(StereoFrame::ZERO);
+        self.post_fader_bus_frames[..snapshot.buses().len()].fill(StereoFrame::ZERO);
         self.lane_cursors[..snapshot.automation().len()].fill(0);
         self.route_cursors[..snapshot.routes().len()].fill(0);
         self.delay_generation = self.delay_generation.wrapping_add(1).max(1);
@@ -88,6 +91,7 @@ impl MixerRuntime {
     pub fn begin_frame(&mut self, snapshot: &MixerSnapshot, frame: i64) {
         debug_assert!(validate_snapshot(snapshot).is_ok());
         self.bus_frames[..snapshot.buses().len()].fill(StereoFrame::ZERO);
+        self.post_fader_bus_frames[..snapshot.buses().len()].fill(StereoFrame::ZERO);
 
         for parameter in snapshot.parameters() {
             self.parameter_values[parameter.index().as_usize()] = parameter.base();
@@ -121,6 +125,11 @@ impl MixerRuntime {
         self.bus_frames[bus_index].add(frame);
     }
 
+    pub fn post_fader_bus(&self, bus_index: usize) -> StereoFrame {
+        debug_assert!(bus_index < MAX_MIXER_BUSES);
+        self.post_fader_bus_frames[bus_index]
+    }
+
     pub fn finish_frame(&mut self, snapshot: &MixerSnapshot) -> (StereoFrame, MixerFrameReport) {
         let (output, _, report) = self.finish_frame_with_tap(snapshot, None);
         (output, report)
@@ -145,6 +154,7 @@ impl MixerRuntime {
                 left: self.bus_frames[*bus_index].left * gain * left_balance,
                 right: self.bus_frames[*bus_index].right * gain * right_balance,
             };
+            self.post_fader_bus_frames[*bus_index] = processed;
 
             if tap_bus == Some(*bus_index) {
                 tap = Some(processed);

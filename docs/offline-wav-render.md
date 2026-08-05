@@ -5,7 +5,8 @@
 
 ## Команда
 
-По умолчанию создаётся `PROJECT/render.wav` в формате stereo IEEE float32:
+По умолчанию создаётся `PROJECT/render.wav` в формате IEEE float32. Без
+`spatial.mcore` это stereo:
 
 ```bash
 cargo run -p mcore-cli -- render examples/first-pulse
@@ -33,12 +34,13 @@ cargo run -p mcore-cli -- render examples/first-pulse \
 synth/sampler engine. Поэтому офлайн-файл проходит тот же путь:
 
 ```text
-ProjectDocument + prepared assets/plugins -> scheduler -> synth/sampler -> mixer -> plugin graph -> WAV
+ProjectDocument + assets/plugins/spatial -> scheduler -> synth/sampler -> mixer -> plugin graph -> FOA/decoder -> WAV
 ```
 
 Отдельного «упрощённого экспортного синтезатора» нет. Автоматизация, числовая
 маршрутизация, посылы, feedback delay, pan, voice stealing и
-`PreparedPluginGraph` проходят тот же `SineEngine::process_block`, что и
+`PreparedPluginGraph` и `PreparedSpatialScene` проходят тот же
+`SineEngine::process_interleaved`, что и
 realtime-воспроизведение с теми же sample rate, block size и лимитом голосов.
 Отдельного offline plugin graph нет. В отличие от callback, renderer может
 ждать текущий ответ host-процесса в обычном потоке; ожидание ограничено пятью
@@ -71,8 +73,8 @@ float32 file:  2416056 bytes
 
 | Имя CLI | WAV | Поведение |
 | --- | --- | --- |
-| `float32` / `f32` | stereo IEEE float, 32 bit | сохраняет значения выше `1`; формат по умолчанию |
-| `pcm16` / `s16` | stereo signed PCM, 16 bit | округляет к ближайшему целому и ограничивает диапазон |
+| `float32` / `f32` | 2/4/6-channel IEEE float, 32 bit | сохраняет значения выше `1`; формат по умолчанию |
+| `pcm16` / `s16` | 2/4/6-channel signed PCM, 16 bit | округляет к ближайшему целому и ограничивает диапазон |
 
 Дизеринг и нормализация не выполняются. Отчёт всегда показывает настоящий
 `peak`, RMS и количество samples вне диапазона `-1..1` (`overload`). Для
@@ -86,7 +88,7 @@ float32 file:  2416056 bytes
 
 1. До запуска проверяется точный размер classic RIFF/WAV.
 2. В каталоге результата создаётся уникальный временный файл.
-3. Заголовок и interleaved stereo samples записываются и синхронизируются.
+3. Заголовок и interleaved decoder samples записываются и синхронизируются.
 4. Только успешный полный файл публикуется под итоговым именем.
 5. При любой ошибке временный файл удаляется, существующий результат остаётся
    нетронутым.
@@ -118,11 +120,11 @@ float32 file:  2416056 bytes
 
 ## Ограничения первого варианта
 
-- только stereo;
+- только 2, 4 или 6 channels выбранного U16 decoder;
 - только `float32` и `pcm16`;
 - classic RIFF/WAV меньше 4 GiB, без RF64/W64;
 - один master-файл, без stem export;
-- без BWF/iXML и других метаданных;
+- без BWF/iXML, Ambisonics metadata chunk и WAVEFORMATEXTENSIBLE channel mask;
 - без встроенной нормализации и dithering;
 - project-local sampler входит в тот же master-файл; stem export пока
   отсутствует.

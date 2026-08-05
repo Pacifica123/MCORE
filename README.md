@@ -17,7 +17,7 @@ post-fader захват внутренней шины в немедленный 
 
 Уже есть:
 
-- Cargo workspace из семнадцати изолированных слоёв;
+- Cargo workspace из восемнадцати изолированных слоёв;
 - точные сокращённые дроби для времени, темпа и интервалов;
 - независимые музыкальные часы и связи между ними;
 - высота как ступень строя, отношение/центы или частота, а не MIDI `0..127`;
@@ -100,10 +100,17 @@ post-fader захват внутренней шины в немедленный 
 - явная фиксация note precision и предупреждение о потере microtonal/sample-time
   точности для MIDI1/none adapters;
 - тестовый `mcore-reference-clap` и сквозная protocol/fail-open проверка.
+- необязательный `spatial.mcore` с post-fader bus sources;
+- заранее подготовленный FOA AmbiX encoder без trig в callback;
+- явные stereo, binaural, `ambisonic-foa` и `surround-5.1` decoders;
+- interleaved 2/4/6-channel PipeWire и offline WAV через один engine path;
+- точный stereo passthrough для проектов без spatial manifest;
+- нормативный `examples/spatial-orbit` и сквозная U16-проверка.
 
 U11 и U15 завершены последовательно в одном срезе. U12 добавил prepared
-plugin graph, изолированный CLAP host-process и fail-open bypass. LV2/VST3
-adapter kinds закреплены той же границей и остаются следующим расширением U12.
+plugin graph, изолированный CLAP host-process и fail-open bypass. U16 добавил
+project-level spatial scene, FOA AmbiX encode и явный stereo, binaural, FOA
+либо 5.1 decoder. LV2/VST3 остаются расширением готовой U12 boundary.
 
 ## Быстрая проверка
 
@@ -117,12 +124,14 @@ python3 tools/check_contracts.py
 python3 tools/check_application_workflow.py
 python3 tools/check_arrangement_capture.py
 python3 tools/check_plugin_hosting.py
+python3 tools/check_spatial_audio.py
 cargo run -p mcore-cli -- contracts
 cargo run -p mcore-cli -- check examples/first-pulse
 cargo run -p mcore-cli -- probe examples/first-pulse
 cargo run -p mcore-cli -- probe examples/nonlinear-pulse --route full
 cargo run -p mcore-cli -- check examples/plugin-fail-open
 cargo run -p mcore-cli -- probe examples/plugin-fail-open
+cargo run -p mcore-cli -- check examples/spatial-orbit
 cargo run -p mcore-cli -- render examples/first-pulse \
   --output /tmp/mcore-first-pulse.wav
 ```
@@ -224,6 +233,7 @@ dry bypass. Отчёты показывают `plugin processed/bypassed/failed`
 ```bash
 cargo run -p mcore-cli -- check examples/plugin-fail-open
 cargo run -p mcore-cli -- probe examples/plugin-fail-open
+cargo run -p mcore-cli -- check examples/spatial-orbit
 ```
 
 U12 исполняет stereo CLAP effects. LV2/VST3 уже распознаются как adapter kinds,
@@ -234,10 +244,39 @@ sample-time точности. Изменение plugin graph во время `l
 
 Подробный контракт: [`docs/plugin-hosting.md`](docs/plugin-hosting.md).
 
+
+## Пространственная сцена
+
+Необязательный `spatial.mcore` связывает post-fader mixer buses с неподвижными
+источниками и выбирает output decoder:
+
+```text
+decoder ambisonic-foa
+source low bus:low azimuth=-55 elevation=-10 gain=1
+source high bus:high azimuth=65 elevation=25 gain=0.75
+```
+
+Без файла сохраняется прежний post-master stereo passthrough. Явная сцена
+сначала кодирует sources в FOA AmbiX ACN/SN3D, затем декодирует в `stereo`,
+`binaural`, `ambisonic-foa` (`W,Y,Z,X`) либо `surround-5.1`
+(`FL,FR,FC,LFE,SL,SR`). Первый binaural decoder является фиксированной
+FOA-to-ear матрицей без HRTF convolution; LFE намеренно нулевой.
+
+```bash
+cargo run -p mcore-cli -- check examples/spatial-orbit
+cargo run -p mcore-cli -- render examples/spatial-orbit   --output /tmp/spatial-orbit-foa.wav
+```
+
+PipeWire принимает 2/4/6-channel interleaved `f32`. JACK пока поддерживает
+только stereo decoder и отклоняет другую геометрию до callback. `live` требует
+restart при изменении `spatial.mcore`, поскольку source/output buffers заранее
+выделены. Подробный контракт:
+[`docs/spatial-audio-and-ambisonics.md`](docs/spatial-audio-and-ambisonics.md).
+
 ## Офлайн-рендер
 
-По умолчанию команда создаёт `examples/first-pulse/render.wav` как stereo
-IEEE float32:
+По умолчанию команда создаёт `examples/first-pulse/render.wav` как двухканальный
+IEEE float32; spatial project записывает число каналов выбранного decoder:
 
 ```bash
 cargo run -p mcore-cli -- render examples/first-pulse
@@ -366,8 +405,9 @@ crates/
   mcore-live/      фоновая компиляция и безопасный обмен снимками
   mcore-mixer/     предвыделенный DSP-граф шин и automation
   mcore-project/   manifest, безопасная загрузка папки и watcher
-  mcore-render/    потоковый атомарный WAV через общий DSP-путь
+  mcore-render/    потоковый атомарный multichannel WAV через общий DSP-путь
   mcore-scheduler/ точное sample-расписание и execution snapshot
+  mcore-spatial/   spatial manifest, FOA encode и output decoder matrices
   mcore-cli/       консольная точка входа
 docs/
   application-api-and-minimal-editor.md
@@ -387,6 +427,7 @@ docs/
   materialize-generated-music.md
   nonlinear-arrangement-graph.md
   bus-capture-and-live-loop.md
+  spatial-audio-and-ambisonics.md
 examples/
   first-pulse/     исполняемый нормативный текстовый проект
   nonlinear-pulse/ две детерминированные траектории U11

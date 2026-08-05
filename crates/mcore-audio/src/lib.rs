@@ -303,6 +303,10 @@ pub enum AudioError {
         requested: u64,
         actual: u64,
     },
+    UnsupportedOutputChannels {
+        backend: BackendKind,
+        channels: usize,
+    },
     Io {
         action: &'static str,
         source: io::Error,
@@ -334,6 +338,10 @@ impl fmt::Display for AudioError {
                 formatter,
                 "{backend} {parameter} mismatch: requested {requested}, server provides {actual}"
             ),
+            Self::UnsupportedOutputChannels { backend, channels } => write!(
+                formatter,
+                "{backend} backend does not support the selected {channels}-channel spatial decoder"
+            ),
             Self::Io { action, source } => write!(formatter, "{action}: {source}"),
             Self::BackendFailed { backend, reason } => {
                 write!(formatter, "{backend} backend failed: {reason}")
@@ -352,6 +360,7 @@ impl Error for AudioError {
             | Self::BackendUnavailable { .. }
             | Self::AutoSelectionFailed { .. }
             | Self::GeometryMismatch { .. }
+            | Self::UnsupportedOutputChannels { .. }
             | Self::BackendFailed { .. } => None,
         }
     }

@@ -13,6 +13,7 @@ mcore-domain = { path = "../mcore-domain" }
 mcore-mixer = { path = "../mcore-mixer" }
 mcore-plugin = { path = "../mcore-plugin" }
 mcore-scheduler = { path = "../mcore-scheduler" }
+mcore-spatial = { path = "../mcore-spatial" }
 
 [lints]
 workspace = true

@@ -104,6 +104,14 @@ impl RealtimeRenderer {
         self.engine.frame()
     }
 
+    pub fn output_channels(&self) -> usize {
+        self.engine.output_channels()
+    }
+
+    pub fn output_channel_labels(&self) -> &'static [&'static str] {
+        self.engine.output_channel_labels()
+    }
+
     pub fn take_completed_capture(&mut self) -> Option<CapturedBus> {
         self.capture
             .as_mut()
@@ -243,6 +251,140 @@ impl RealtimeRenderer {
         })
     }
 
+    pub fn process_interleaved(
+        &mut self,
+        output: &mut [f32],
+    ) -> Result<RenderBlockReport, ProcessError> {
+        let channels = self.output_channels();
+        if output.len() % channels != 0 {
+            return Err(ProcessError::InterleavedLengthMismatch {
+                samples: output.len(),
+                channels,
+            });
+        }
+
+        output.fill(0.0);
+        let output_frames = output.len() / channels;
+        let mut offset = 0usize;
+        let mut started_notes = 0u64;
+        let mut stolen_voices = 0u64;
+        let mut feedback_clamps = 0u64;
+        let mut captured_frames = 0u64;
+        let mut looped_capture_frames = 0u64;
+        let mut completed_capture_loops = 0u64;
+        let mut plugin_processed_nodes = 0u64;
+        let mut plugin_bypassed_nodes = 0u64;
+        let mut plugin_failed_nodes = 0u64;
+        let mut completed_loops = 0u64;
+        let mut reload_state = ReloadBlockState::default();
+
+        if let Some(reload) = &mut self.reload {
+            reload.begin_block(&self.engine);
+        }
+
+        while offset < output_frames {
+            let applied = self.apply_reload_if_due()?;
+            if applied.applied > 0 {
+                reload_state.applied += applied.applied;
+                reload_state.boundary_fallbacks += applied.boundary_fallbacks;
+                reload_state.last_generation = applied.last_generation;
+                reload_state.last_frame = applied.last_frame;
+            }
+            if self.finished {
+                break;
+            }
+
+            if self.engine.frame() >= self.end_frame {
+                match self.mode {
+                    PlaybackMode::Once => {
+                        self.finished = true;
+                        break;
+                    }
+                    PlaybackMode::Loop => {
+                        self.engine.reset();
+                        if let Some(reload) = &mut self.reload {
+                            reload.transport_reset(&self.engine);
+                        }
+                        completed_loops += 1;
+                    }
+                }
+            }
+
+            let remaining_to_end = self.end_frame.saturating_sub(self.engine.frame());
+            let available = output_frames - offset;
+            let engine_frames = match usize::try_from(remaining_to_end) {
+                Ok(remaining) => available.min(remaining),
+                Err(_) => available,
+            };
+            let engine_frames = self
+                .reload
+                .as_ref()
+                .and_then(|reload| reload.frames_until_apply(self.engine.frame()))
+                .map_or(engine_frames, |until_reload| {
+                    engine_frames.min(until_reload)
+                });
+            if engine_frames == 0 {
+                continue;
+            }
+
+            let end = offset + engine_frames;
+            let sample_start = offset * channels;
+            let sample_end = end * channels;
+            let report = if let Some(capture) = &mut self.capture {
+                self.engine.process_interleaved_with_capture(
+                    &mut output[sample_start..sample_end],
+                    capture,
+                )?
+            } else {
+                self.engine
+                    .process_interleaved(&mut output[sample_start..sample_end])?
+            };
+            started_notes += report.started_notes;
+            stolen_voices += report.stolen_voices;
+            feedback_clamps += report.feedback_clamps;
+            captured_frames += report.captured_frames;
+            looped_capture_frames += report.looped_capture_frames;
+            completed_capture_loops += report.completed_capture_loops;
+            plugin_processed_nodes += report.plugin_processed_nodes;
+            plugin_bypassed_nodes += report.plugin_bypassed_nodes;
+            plugin_failed_nodes += report.plugin_failed_nodes;
+            offset = end;
+        }
+
+        if !self.finished && self.engine.frame() >= self.end_frame {
+            match self.mode {
+                PlaybackMode::Once => self.finished = true,
+                PlaybackMode::Loop => {
+                    self.engine.reset();
+                    if let Some(reload) = &mut self.reload {
+                        reload.transport_reset(&self.engine);
+                    }
+                    completed_loops += 1;
+                }
+            }
+        }
+
+        Ok(RenderBlockReport {
+            output_frames,
+            engine_frames: offset,
+            started_notes,
+            stolen_voices,
+            feedback_clamps,
+            captured_frames,
+            looped_capture_frames,
+            completed_capture_loops,
+            plugin_processed_nodes,
+            plugin_bypassed_nodes,
+            plugin_failed_nodes,
+            completed_loops,
+            applied_reloads: reload_state.applied,
+            boundary_fallbacks: reload_state.boundary_fallbacks,
+            last_reload_generation: reload_state.last_generation,
+            last_reload_frame: reload_state.last_frame,
+            state: self.state(),
+        })
+    }
+
     fn apply_reload_if_due(&mut self) -> Result<ReloadBlockState, ProcessError> {
         let Some(reload) = &mut self.reload else {
             return Ok(ReloadBlockState::default());
@@ -291,15 +433,16 @@ mod tests {
         TuningReference, UnitValue,
     };
     use mcore_engine::SineEngine;
-    use mcore_scheduler::{SampleRate, prepare_snapshot};
+    use mcore_scheduler::{SampleRate, prepare_snapshot, prepare_snapshot_with_spatial};
+    use mcore_spatial::SpatialScene;
     use std::sync::Arc;
 
-    fn engine_with_duration(duration: Rational) -> SineEngine {
+    fn document_with_duration(duration: Rational) -> ProjectDocument {
         let clock_id = ClockId::parse("clock:main").expect("valid id");
         let tuning_id = TuningId::parse("tuning:test").expect("valid id");
         let instrument_id = InstrumentId::parse("instrument:sine").expect("valid id");
         let bus_id = BusId::parse("bus:master").expect("valid id");
-        let document = ProjectDocument {
+        ProjectDocument {
             metadata: ProjectMetadata::new(
                 ProjectId::parse("project:renderer-test").expect("valid id"),
                 "Renderer test",
@@ -349,7 +492,11 @@ mod tests {
                 )],
             )],
             arrangement: None,
-        };
+        }
+    }
+
+    fn engine_with_duration(duration: Rational) -> SineEngine {
+        let document = document_with_duration(duration);
         let snapshot = prepare_snapshot(
             &document,
             SampleRate::new(1_000).expect("valid sample rate"),
@@ -377,6 +524,36 @@ mod tests {
         assert_eq!(report.state, RenderState::Finished);
         assert!(left[10..].iter().all(|sample| *sample == 0.0));
         assert!(right[10..].iter().all(|sample| *sample == 0.0));
+    }
+
+    #[test]
+    fn realtime_renderer_accepts_foa_interleaved_output() {
+        let document = document_with_duration(Rational::new(1, 100).expect("duration"));
+        let scene = SpatialScene::parse(
+            "decoder ambisonic-foa\nsource center bus:master azimuth=0 elevation=0 gain=1\n",
+        )
+        .expect("valid spatial scene");
+        let snapshot = prepare_snapshot_with_spatial(
+            &document,
+            SampleRate::new(1_000).expect("sample rate"),
+            16,
+            scene,
+        )
+        .expect("spatial snapshot");
+        let engine = SineEngine::new(Arc::new(snapshot), 4).expect("engine");
+        let mut renderer = RealtimeRenderer::new(engine, PlaybackMode::Once).expect("renderer");
+        let mut output = [0.0; 64];
+
+        let report = renderer
+            .process_interleaved(&mut output)
+            .expect("FOA block renders");
+
+        assert_eq!(renderer.output_channels(), 4);
+        assert_eq!(renderer.output_channel_labels(), &["W", "Y", "Z", "X"]);
+        assert_eq!(report.output_frames, 16);
+        assert_eq!(report.engine_frames, 10);
+        assert!(output[..40].iter().any(|sample| *sample != 0.0));
+        assert!(output[40..].iter().all(|sample| *sample == 0.0));
     }
 
     #[test]

@@ -1,0 +1,4 @@
+# AmbiX first-order output uses ACN/SN3D channel order W, Y, Z, X.
+decoder ambisonic-foa
+source low bus:low azimuth=-55 elevation=-10 gain=1
+source high bus:high azimuth=65 elevation=20 gain=0.8

@@ -15,8 +15,10 @@ use mcore_domain::ClockId;
 use mcore_plugin::{PluginManifestError, PreparedPluginGraph, load_and_prepare as load_plugins};
 use mcore_project::{Diagnostic, LoadedProject, ProjectWatchEvent, ProjectWatcher};
 use mcore_scheduler::{
-    ExecutionSnapshot, SampleRate, ScheduleError, prepare_snapshot_with_assets_plugins_for_route,
+    ExecutionSnapshot, SampleRate, ScheduleError,
+    prepare_snapshot_with_assets_plugins_spatial_for_route,
 };
+use mcore_spatial::{SpatialManifestError, SpatialScene, load as load_spatial};
 use std::error::Error;
 use std::fmt;
 use std::path::Path;
@@ -186,13 +188,16 @@ impl LiveSession {
         .map_err(LiveStartError::Assets)?;
         let initial_plugins =
             load_plugins(initial_project.root()).map_err(LiveStartError::Plugins)?;
+        let initial_spatial =
+            load_spatial(initial_project.root()).map_err(LiveStartError::Spatial)?;
         let initial_snapshot = Arc::new(
-            prepare_snapshot_with_assets_plugins_for_route(
+            prepare_snapshot_with_assets_plugins_spatial_for_route(
                 initial_project.document(),
                 sample_rate,
                 block_frames,
                 initial_assets,
                 initial_plugins.clone(),
+                initial_spatial.clone(),
                 route.as_deref(),
             )
             .map_err(LiveStartError::Schedule)?,
@@ -211,6 +216,7 @@ impl LiveSession {
                     block_frames,
                     route,
                     plugin_graph: initial_plugins,
+                    spatial_scene: initial_spatial,
                     boundary: worker_boundary,
                     poll_interval,
                     stop: worker_stop,
@@ -286,6 +292,7 @@ struct WorkerContext {
     block_frames: usize,
     route: Option<String>,
     plugin_graph: PreparedPluginGraph,
+    spatial_scene: SpatialScene,
     boundary: ReloadBoundary,
     poll_interval: Duration,
     stop: StopToken,
@@ -298,6 +305,7 @@ fn run_worker(mut watcher: ProjectWatcher, mut publisher: ReloadPublisher, conte
         block_frames,
         route,
         plugin_graph,
+        spatial_scene,
         boundary,
         poll_interval,
         stop,
@@ -332,15 +340,26 @@ fn run_worker(mut watcher: ProjectWatcher, mut publisher: ReloadPublisher, conte
                                         .to_owned(),
                                 );
                             }
-                            prepare_snapshot_with_assets_plugins_for_route(
-                                watcher.last_good().document(),
-                                sample_rate,
-                                block_frames,
-                                assets,
-                                plugins,
-                                route.as_deref(),
-                            )
-                            .map_err(|error| error.to_string())
+                            load_spatial(watcher.last_good().root())
+                                .map_err(|error| error.to_string())
+                                .and_then(|spatial| {
+                                    if spatial != spatial_scene {
+                                        return Err(
+                                            "spatial scene changed; restart live playback to rebuild output geometry"
+                                                .to_owned(),
+                                        );
+                                    }
+                                    prepare_snapshot_with_assets_plugins_spatial_for_route(
+                                        watcher.last_good().document(),
+                                        sample_rate,
+                                        block_frames,
+                                        assets,
+                                        plugins,
+                                        spatial,
+                                        route.as_deref(),
+                                    )
+                                    .map_err(|error| error.to_string())
+                                })
                         })
                 });
                 match snapshot {
@@ -448,6 +467,7 @@ pub enum LiveStartError {
     Project(Vec<Diagnostic>),
     Assets(AssetError),
     Plugins(PluginManifestError),
+    Spatial(SpatialManifestError),
     Schedule(ScheduleError),
     Reload(ReloadConfigError),
     NoClockForBoundary,
@@ -468,6 +488,7 @@ impl fmt::Display for LiveStartError {
             }
             Self::Assets(error) => write!(formatter, "initial audio assets rejected: {error}"),
             Self::Plugins(error) => write!(formatter, "initial plugin graph rejected: {error}"),
+            Self::Spatial(error) => write!(formatter, "initial spatial scene rejected: {error}"),
             Self::Schedule(error) => write!(formatter, "initial schedule rejected: {error}"),
             Self::Reload(error) => write!(formatter, "invalid live reload configuration: {error}"),
             Self::NoClockForBoundary => {
@@ -489,6 +510,7 @@ impl Error for LiveStartError {
         match self {
             Self::Assets(error) => Some(error),
             Self::Plugins(error) => Some(error),
+            Self::Spatial(error) => Some(error),
             Self::Schedule(error) => Some(error),
             Self::Reload(error) => Some(error),
             Self::Worker(error) => Some(error),

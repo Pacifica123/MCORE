@@ -20,6 +20,7 @@ my-piece/
   plugins.mcore
   plugins/
     optional-effect.clap
+  spatial.mcore
   mcore.lock
 ```
 
@@ -29,7 +30,8 @@ my-piece/
 использовать.
 
 `plugins.mcore` необязателен. Он появляется только у проекта со сторонней
-post-master plugin chain.
+post-master plugin chain. `spatial.mcore` также необязателен; без него output
+остаётся exact stereo passthrough.
 
 Начиная с этапа `music-language-parser`, обязательные два файла реализованы.
 Parser manifest намеренно принимает только перечисленные ниже поля: неизвестное
@@ -120,6 +122,26 @@ plugin legacy lv2 "plugins/legacy.so" "urn:example:legacy" precision=midi1
 исполняет stereo CLAP effects; LV2/VST3 пока сохраняют graph/precision и
 работают bypass. `precision=midi1` либо `precision=none` явно фиксирует потерю
 микротональной и sample-time точности.
+
+## Пространственная сцена
+
+`spatial.mcore` использует отдельную малую грамматику:
+
+```text
+decoder ambisonic-foa
+source low bus:low azimuth=-55 elevation=-10 gain=1
+source high bus:high azimuth=65 elevation=25 gain=0.75
+```
+
+Decoder объявляется один раз. Source name уникально внутри manifest, bus ID
+обязан существовать в mixer snapshot. Azimuth ограничен `-180..180`, elevation
+`-90..90`, linear gain — `0..4`. Scheduler не записывает runtime bus index на
+диск: он разрешается заново для конкретного `ExecutionSnapshot`.
+
+Допустимые decoders: `stereo`, `binaural`, `ambisonic-foa`,
+`surround-5.1`. FOA использует AmbiX ACN/SN3D и порядок WAV channels
+`W,Y,Z,X`; 5.1 использует `FL,FR,FC,LFE,SL,SR`. Параметры emitter в U16
+статичны и пока не являются automation targets.
 
 ## Стабильные ID
 

@@ -33,7 +33,7 @@ PipeWire/JACK не зависят от project/language слоя.
 
 | Backend | Реализация | Геометрия | Underrun |
 | --- | --- | --- | --- |
-| PipeWire | raw stereo `f32` через официальный `pw-cat` | MCORE задаёт rate и block size | блок готовился/передавался дольше своей длительности |
+| PipeWire | raw interleaved 2/4/6-channel `f32` через `pw-cat` | MCORE задаёт rate, block size и decoder channels | блок готовился/передавался дольше своей длительности |
 | JACK | прямой process callback через feature `jack-backend` | задаётся сервером; явный запрос только проверяется | настоящий JACK xrun callback |
 
 `auto` сначала выбирает PipeWire, если в `PATH` найден `pw-cat` или `pw-play`.
@@ -73,6 +73,21 @@ cargo run -p mcore-cli --features jack-backend -- \
 Для сборки JACK feature нужны `pkg-config`/`pkgconf` и JACK metadata. На
 Manjaro/Arch их обычно дают `pkgconf` и один из несовместимых друг с другом
 поставщиков API: `pipewire-jack` либо `jack2`.
+
+
+## Spatial output geometry
+
+Без `spatial.mcore` backend получает прежний stereo output. Явный decoder
+задаёт число каналов snapshot:
+
+| Decoder | PipeWire | JACK |
+| --- | --- | --- |
+| `stereo` / `binaural` | 2 channels | 2 channels |
+| `ambisonic-foa` | 4 auxiliary channels `W,Y,Z,X` | отклоняется до callback |
+| `surround-5.1` | `FL,FR,FC,LFE,SL,SR` | отклоняется до callback |
+
+PipeWire buffer и `pw-cat --channels/--channel-map` создаются до первого DSP
+block. Изменение decoder в `live` требует restart.
 
 ## Transport
 

@@ -59,12 +59,17 @@ missing/crashed/late узел не блокирует открытие прое�
 Offline и realtime используют один plugin graph; LV2/VST3 остаются адаптерами
 той же process boundary.
 
+Следующий патч завершил U16: необязательный `spatial.mcore` связывает
+post-fader buses с FOA AmbiX emitters и выбирает stereo, binaural, FOA либо
+5.1 decoder. Realtime PipeWire и offline WAV используют один prepared scene и
+один engine path; проект без spatial manifest остаётся обычным stereo.
+
 ## Что сознательно идёт позже
 
 - полные Timeline и Piano Roll поверх уже существующего application API;
 - исполняемые адаптеры LV2 и VST3 поверх готовой process boundary;
 - редактируемая 3D-визуализация;
-- пространственная сцена и Ambisonics.
+- HRTF convolution, higher-order Ambisonics и speaker calibration.
 
 «Позже» здесь не означает отказ. Эти возможности должны учитываться границами
 модулей, но не должны превращать первый срез в многолетнюю стройку.

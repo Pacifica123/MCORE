@@ -17,6 +17,7 @@ members = [
     "crates/mcore-project",
     "crates/mcore-render",
     "crates/mcore-scheduler",
+    "crates/mcore-spatial",
 ]
 resolver = "2"
 

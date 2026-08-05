@@ -15,14 +15,17 @@ flowchart TD
     L --> D
     P["plugins.mcore"] --> Q["Prepared plugin graph"]
     Q --> D
+    S["spatial.mcore"] --> T["Prepared spatial scene"]
+    T --> D
     D --> E["Неизменяемый снимок исполнения"]
-    E --> F["Общий synth / sampler / mixer DSP"]
+    E --> F["Общий synth / sampler / mixer / spatial DSP"]
     M["Arrangement route"] --> D
     F --> N["RAM bus capture / loop"]
     N --> F
     F --> R["Изолированные CLAP host-процессы"]
-    R --> G["PipeWire / JACK"]
-    R --> H["Offline WAV"]
+    R --> U["FOA encode + explicit decoder"]
+    U --> G["PipeWire / JACK"]
+    U --> H["Offline WAV"]
 ```
 
 Всё до снимка исполнения работает в обычных потоках и может выделять память,
@@ -97,9 +100,10 @@ stereo WAV PCM16/float32 и заранее переводит звук в stereo
 `mcore-scheduler` переводит дробное время в номера сэмплов только для
 конкретного темпа и sample rate. Он строит неизменяемый `ExecutionSnapshot`,
 разрешает частоты, строит порядок шин, назначает числовые адреса gain/pan,
-переводит automation и задержки в sample-time и заранее вычисляет приращение
-фазы и stereo-gain. Исходные дроби в документе не заменяются округлёнными
-значениями.
+переводит automation и задержки в sample-time, заранее вычисляет приращение
+фазы/stereo-gain и разрешает spatial source buses. `PreparedSpatialScene`
+содержит только numeric bus indices, FOA coefficients и фиксированный decoder.
+Исходные дроби в документе не заменяются округлёнными значениями.
 
 Если документ содержит arrangement graph, scheduler проверяет его до DSP,
 выбирает `--route`, вычисляет границы каждого посещения секции и
@@ -128,7 +132,7 @@ parent_beat = phase + local_beat / rate
 - встроенными sine- и one-shot sampler-голосами;
 - предвыделенным пулом голосов;
 - детерминированным voice stealing;
-- обработкой заранее выделенных stereo-буферов;
+- обработкой заранее выделенных stereo source и interleaved output buffers;
 - headless backend, который прогоняет те же DSP-блоки без аудиоустройства.
 
 `mcore-mixer` исполняет подготовленный граф:
@@ -177,6 +181,14 @@ post-master цепь через заранее выделенные stereo-бл�
 вне callback с ограниченным timeout. LV2/VST3 используют ту же adapter границу,
 но в текущем U12 ещё не исполняются.
 
+`mcore-spatial` загружает необязательный `spatial.mcore`. Scheduler разрешает
+post-fader source buses и заранее вычисляет first-order Ambisonics coefficients
+в AmbiX ACN/SN3D. Engine копирует выбранные bus taps в предвыделенные blocks,
+кодирует FOA и применяет фиксированную stereo, binaural, FOA либо 5.1 matrix.
+Проект без manifest использует exact post-master stereo passthrough. Изменение
+scene в live требует restart, потому что число sources/output channels входит в
+геометрию заранее выделенных буферов.
+
 ### 6. Live
 
 `mcore-live` соединяет watcher с transport, не меняя направление зависимостей:
@@ -213,15 +225,15 @@ post-master цепь через заранее выделенные stereo-бл�
 PipeWire и JACK реализуют общий `OutputBackend`. Выбор backend не меняет
 музыкальный документ или DSP.
 
-Основной PipeWire-путь запускает официальный `pw-cat` в режиме raw stereo
-`f32`. MCORE заранее выделяет planar/interleaved буферы и передаёт блоки из
-обычного producer-потока. Поэтому сборка основного пути не требует заголовков
-PipeWire или Rust FFI.
+Основной PipeWire-путь запускает официальный `pw-cat` в режиме raw interleaved
+`f32`. MCORE заранее выделяет 2/4/6-channel buffer и задаёт channel map для
+stereo, FOA auxiliary channels либо 5.1. Поэтому сборка основного пути не
+требует заголовков PipeWire или Rust FFI.
 
-Необязательная feature `jack-backend` добавляет прямой JACK process callback.
-Она подходит как для JACK2, так и для PipeWire JACK-совместимости. Sample rate
-и block size принадлежат JACK-серверу: явно запрошенное несовпадение
-отвергается до построения snapshot.
+Необязательная feature `jack-backend` добавляет прямой stereo JACK process
+callback. Она подходит как для JACK2, так и для PipeWire JACK-совместимости.
+Sample rate и block size принадлежат JACK-серверу; 4/6-channel spatial decoder
+пока отклоняется до callback.
 
 Оба backend возвращают одну форму числового отчёта и, если был включён U15,
 готовый `CapturedBus`. Строки ошибок, sampler-материализация, WAV и печать
@@ -230,9 +242,9 @@ PipeWire или Rust FFI.
 ### 8. Offline render
 
 `mcore-render` является обычным клиентом готового `ExecutionSnapshot` и общего
-synth/sampler engine. Он выполняет DSP в вызывающем потоке, interleave stereo и
-потоково пишет WAV. Поэтому файловые операции экспорта не попадают в JACK
-callback и не требуют отдельной музыкальной модели.
+synth/sampler engine. Он выполняет DSP в вызывающем потоке, получает
+interleaved 2/4/6-channel output и потоково пишет WAV. Поэтому файловые операции
+экспорта не попадают в JACK callback и не требуют отдельной музыкальной модели.
 
 Рендер сначала пишет временный файл в каталоге результата. Итоговое имя
 появляется только после успешной записи и `sync_all`. Размер classic RIFF/WAV
@@ -249,12 +261,12 @@ render являются клиентами ядра. Ни один UI не ст�
 mcore-cli -> project/language -> domain
 mcore-editor -> application -> project/language -> domain
 mcore-application -> project/language -> domain
-mcore-cli -> headless-backend -> engine -> plugin/mixer/scheduler -> domain
-mcore-cli -> audio -> engine -> plugin/mixer/scheduler -> domain
+mcore-cli -> headless-backend -> engine -> spatial/plugin/mixer/scheduler -> domain
+mcore-cli -> audio -> engine -> spatial/plugin/mixer/scheduler -> domain
 mcore-cli -> audio -> engine -> capture/assets/domain
 mcore-cli -> live -> project/assets/audio/scheduler -> domain
 mcore-cli -> render -> assets/engine/scheduler -> domain
-mcore-scheduler -> assets/domain
+mcore-scheduler -> spatial/plugin/assets/domain
 mcore-plugin-host -> plugin
 ```
 
@@ -290,6 +302,7 @@ mcore-plugin-host -> plugin
   runtime без стороннего ABI в основном процессе;
 - `mcore-plugin-host` — единственная CLAP ABI/unsafe-зона;
 - `mcore-reference-clap` — детерминированный тестовый CLAP effect;
+- `mcore-spatial` — spatial manifest, prepared FOA encoder и decoder matrices;
 - `mcore-engine` — предвыделенные sine/sampler-голоса, mixer runtime и headless
   backend;
 - `mcore-audio` — transport, общий output trait, PipeWire/JACK и атомарные

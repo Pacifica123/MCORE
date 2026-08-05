@@ -27,6 +27,7 @@ mcore-plugin = { path = "../mcore-plugin" }
 mcore-project = { path = "../mcore-project" }
 mcore-render = { path = "../mcore-render" }
 mcore-scheduler = { path = "../mcore-scheduler" }
+mcore-spatial = { path = "../mcore-spatial" }
 
 [lints]
 workspace = true

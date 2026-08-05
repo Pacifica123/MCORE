@@ -15,8 +15,9 @@ use mcore_plugin::{PreparedPluginGraph, load_and_prepare as load_plugins};
 use mcore_project::{Diagnostic, LoadedProject, ProjectWatchEvent, ProjectWatcher, load_project};
 use mcore_render::{WavEncoding, WavRenderOptions, render_snapshot_to_wav};
 use mcore_scheduler::{
-    ExecutionSnapshot, SampleRate, prepare_snapshot_with_assets_plugins_for_route,
+    ExecutionSnapshot, SampleRate, prepare_snapshot_with_assets_plugins_spatial_for_route,
 };
+use mcore_spatial::{PreparedSpatialScene, SpatialScene, load as load_spatial};
 use std::env;
 use std::io;
 use std::path::PathBuf;
@@ -40,7 +41,7 @@ Usage:
   mcore live [PROJECT] [OPTIONS]        Play and apply external-editor changes
   mcore play [PROJECT] [OPTIONS]        Play through PipeWire or JACK
   mcore probe [PROJECT] [OPTIONS]       Schedule and run the headless synth
-  mcore render [PROJECT] [OPTIONS]      Render the project to a stereo WAV file
+  mcore render [PROJECT] [OPTIONS]      Render the project to a decoded WAV file
   mcore watch [PROJECT] [--poll-ms N]   Watch external-editor changes
   mcore contracts                       Show fixed product contracts
   mcore --version                       Show the program version
@@ -1439,8 +1440,16 @@ fn check_project(project: PathBuf) -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            let spatial = match load_spatial(project.root()) {
+                Ok(spatial) => spatial,
+                Err(error) => {
+                    eprintln!("spatial scene rejected: {error}");
+                    return ExitCode::FAILURE;
+                }
+            };
             print_summary(project.document());
             print_plugin_graph(&plugins);
+            print_spatial_manifest(&spatial);
             ExitCode::SUCCESS
         }
         Err(diagnostics) => {
@@ -1460,12 +1469,15 @@ fn prepare_loaded_project(
         .map_err(|error| format!("audio assets rejected: {error}"))?;
     let plugins =
         load_plugins(project.root()).map_err(|error| format!("plugin graph rejected: {error}"))?;
-    prepare_snapshot_with_assets_plugins_for_route(
+    let spatial =
+        load_spatial(project.root()).map_err(|error| format!("spatial scene rejected: {error}"))?;
+    prepare_snapshot_with_assets_plugins_spatial_for_route(
         project.document(),
         sample_rate,
         block_frames,
         assets,
         plugins,
+        spatial,
         route,
     )
     .map_err(|error| error.to_string())
@@ -1524,8 +1536,9 @@ fn probe_project(
         }
     };
     println!(
-        "HEADLESS {} frame(s), peak {:.6}, rms {:.6}, started {} note(s), stolen {} voice(s), feedback clamp(s) {}, plugin processed/bypassed/failed {}/{}/{}, checksum {:016x}",
+        "HEADLESS {} frame(s), {} channel(s), peak {:.6}, rms {:.6}, started {} note(s), stolen {} voice(s), feedback clamp(s) {}, plugin processed/bypassed/failed {}/{}/{}, checksum {:016x}",
         report.frames,
+        report.output_channels,
         report.peak,
         report.rms,
         report.started_notes,
@@ -1601,8 +1614,9 @@ fn render_project(
         }
     };
     println!(
-        "WAV {} frame(s), {} byte(s), peak {:.6}, rms {:.6}, overload {} sample(s), clipped {} sample(s), started {} note(s), stolen {} voice(s), feedback clamp(s) {}, plugin processed/bypassed/failed {}/{}/{}, checksum {:016x}",
+        "WAV {} frame(s), {} channel(s), {} byte(s), peak {:.6}, rms {:.6}, overload {} sample(s), clipped {} sample(s), started {} note(s), stolen {} voice(s), feedback clamp(s) {}, plugin processed/bypassed/failed {}/{}/{}, checksum {:016x}",
         report.output_frames,
+        report.output_channels,
         report.file_bytes,
         report.peak,
         report.rms,
@@ -1638,6 +1652,7 @@ fn print_schedule_summary(document: &ProjectDocument, snapshot: &ExecutionSnapsh
         snapshot.mixer().total_delay_frames()
     );
     print_plugin_graph(snapshot.plugins());
+    print_prepared_spatial_scene(snapshot.spatial());
     if let Some(arrangement) = snapshot.arrangement() {
         println!(
             "ARRANGEMENT {} route {:?}, {} section visit(s)",
@@ -1683,6 +1698,50 @@ fn print_schedule_summary(document: &ProjectDocument, snapshot: &ExecutionSnapsh
             last.start_frame(),
             last.end_frame(),
             last.frequency_hz()
+        );
+    }
+}
+
+fn print_spatial_manifest(scene: &SpatialScene) {
+    if !scene.is_explicit() {
+        println!("SPATIAL stereo passthrough; spatial.mcore absent");
+        return;
+    }
+    println!(
+        "SPATIAL {} decoder, {} source(s)",
+        scene.decoder(),
+        scene.sources().len()
+    );
+    for source in scene.sources() {
+        println!(
+            "  {}: {} azimuth={:.3} elevation={:.3} gain={:.3}",
+            source.name(),
+            source.bus(),
+            source.azimuth_degrees(),
+            source.elevation_degrees(),
+            source.gain()
+        );
+    }
+}
+
+fn print_prepared_spatial_scene(scene: &PreparedSpatialScene) {
+    if scene.is_passthrough() {
+        println!("SPATIAL stereo passthrough, 2 channel(s)");
+        return;
+    }
+    println!(
+        "SPATIAL {} decoder, {} source(s), {} channel(s): {}",
+        scene.decoder(),
+        scene.sources().len(),
+        scene.output_channels(),
+        scene.channel_labels().join(", ")
+    );
+    for source in scene.sources() {
+        println!(
+            "  {}: {} -> bus index {}",
+            source.name(),
+            source.bus(),
+            source.bus_index()
         );
     }
 }
@@ -1783,12 +1842,12 @@ fn print_contracts() {
     println!("editor: external text editor plus local Pattern Editor over one application API");
     println!("scheduler: exact clock mapping rounded once per sample boundary");
     println!("engine: preallocated sine and one-shot sampler voices with headless probing");
-    println!("output: PipeWire-first stereo playback with JACK fallback");
+    println!("output: PipeWire-first 2/4/6-channel playback with stereo JACK fallback");
     println!("transport: play once or loop with atomic stop request");
     println!("live reload: background compile with block/beat/bar/cycle handoff");
     println!("mixer: numeric gain/pan parameters, groups, sends, and delayed feedback");
     println!("automation: additive linear lanes prepared in sample time");
-    println!("offline render: atomic stereo WAV export in float32 or pcm16");
+    println!("offline render: atomic decoded WAV export in float32 or pcm16");
     println!("audio assets: project-local WAV decoded and resampled before audio runtime");
     println!("materialization: explicit events preserve source IDs and leave generators intact");
     println!("arrangement: one finite validated graph resolved before the audio callback");
@@ -1796,6 +1855,7 @@ fn print_contracts() {
     println!(
         "plugins: prepared post-master graph with isolated CLAP processes and fail-open bypass"
     );
+    println!("spatial: prepared post-fader bus scene with FOA encode and explicit output decoder");
     println!("audio input: intentionally outside the product boundary");
     println!("built-in AI: intentionally absent");
 }

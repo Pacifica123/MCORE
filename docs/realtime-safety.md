@@ -36,9 +36,10 @@
 8. разрешение arrangement route в конечный список посещений;
 9. выделение capture-loop buffer, если запрошен U15;
 10. подготовку plugin graph и запуск host-процессов вне callback;
-11. отправку готового снимка движку.
+11. разрешение spatial buses и вычисление FOA/decoder coefficients;
+12. отправку готового снимка движку.
 
-При любой ошибке пункты 1–11 не изменяют активный снимок.
+При любой ошибке пункты 1–12 не изменяют активный снимок.
 
 Текущий `ExecutionSnapshot` уже содержит:
 
@@ -56,7 +57,9 @@
 - смещения и размеры всех delay-колец.
 - выбранный arrangement route и числовые frame-границы посещений секций.
 - неизменяемый `PreparedPluginGraph` с форматом, ID, canonical path и
-  заявленной note precision каждого узла.
+  заявленной note precision каждого узла;
+- неизменяемый `PreparedSpatialScene` с numeric bus indices, FOA coefficients,
+  decoder и channel geometry.
 
 `SineEngine::process_block` сохраняет совместимое имя, но теперь получает
 готовые sine либо sample-источники и использует один предвыделенный пул голосов.
@@ -83,6 +86,12 @@ U12 не вызывает CLAP ABI из callback. Для каждого узла
 Если slot или ответ недоступен, он не ждёт worker/child и выводит предыдущий
 dry block. Создание, загрузка и уничтожение CLAP происходят только за process
 boundary; callback увеличивает числовые processed/bypassed/failed counters.
+
+U16 также не вычисляет геометрию в callback. Trigonometric FOA coefficients и
+source bus indices находятся в snapshot. Engine хранит готовые source blocks и
+до шести output blocks, а sample-path выполняет только индексированное чтение,
+умножение и сложение фиксированной decoder matrix. Большой public buffer режется
+на snapshot-sized slices без выделения памяти.
 
 Для каждого sample runtime начинает с базовых gain/pan, добавляет
 `lane_value × depth` всех lanes адреса и ограничивает итоговый диапазон.

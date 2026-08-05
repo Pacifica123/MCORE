@@ -99,6 +99,7 @@ dependencies = [
  "mcore-domain",
  "mcore-engine",
  "mcore-scheduler",
+ "mcore-spatial",
  "rtrb",
 ]
 
@@ -125,6 +126,7 @@ dependencies = [
  "mcore-project",
  "mcore-render",
  "mcore-scheduler",
+ "mcore-spatial",
 ]
 
 [[package]]
@@ -148,6 +150,7 @@ dependencies = [
  "mcore-mixer",
  "mcore-plugin",
  "mcore-scheduler",
+ "mcore-spatial",
 ]
 
 [[package]]
@@ -168,6 +171,7 @@ dependencies = [
  "mcore-plugin",
  "mcore-project",
  "mcore-scheduler",
+ "mcore-spatial",
 ]
 
 [[package]]
@@ -221,6 +225,14 @@ dependencies = [
  "mcore-assets",
  "mcore-domain",
  "mcore-plugin",
+ "mcore-spatial",
+]
+
+[[package]]
+name = "mcore-spatial"
+version = "0.1.0"
+dependencies = [
+ "mcore-domain",
 ]
 
 [[package]]

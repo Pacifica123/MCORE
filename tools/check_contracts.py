@@ -31,6 +31,7 @@ REQUIRED_FILES = (
     "docs/bus-capture-and-live-loop.md",
     "docs/sampler-and-audio-assets.md",
     "docs/scheduler-and-synth.md",
+    "docs/spatial-audio-and-ambisonics.md",
     "examples/first-pulse/mcore.toml",
     "examples/first-pulse/assets/glass-hit.wav",
     "examples/first-pulse/score/main.mcore",
@@ -40,6 +41,11 @@ REQUIRED_FILES = (
     "examples/plugin-fail-open/mcore.toml",
     "examples/plugin-fail-open/plugins.mcore",
     "examples/plugin-fail-open/score/main.mcore",
+    "examples/spatial-orbit/mcore.toml",
+    "examples/spatial-orbit/spatial.mcore",
+    "examples/spatial-orbit/score/main.mcore",
+    "crates/mcore-spatial/Cargo.toml",
+    "crates/mcore-spatial/src/lib.rs",
     "crates/mcore-plugin/Cargo.toml",
     "crates/mcore-plugin/src/lib.rs",
     "crates/mcore-plugin-host/Cargo.toml",
@@ -50,6 +56,7 @@ REQUIRED_FILES = (
     "tools/check_offline_render.py",
     "tools/check_arrangement_capture.py",
     "tools/check_plugin_hosting.py",
+    "tools/check_spatial_audio.py",
     "tools/generate_example_asset.py",
 )
 
@@ -124,6 +131,7 @@ def check_workspace_members() -> None:
         "crates/mcore-project",
         "crates/mcore-render",
         "crates/mcore-scheduler",
+        "crates/mcore-spatial",
         "crates/mcore-cli",
     ):
         if f'"{member}"' not in workspace:
@@ -437,6 +445,90 @@ def check_plugin_hosting_contract() -> None:
         fail("CI does not execute the plugin-hosting integration check")
 
 
+def check_spatial_audio_contract() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    required_readme = (
+        "spatial.mcore",
+        "ambisonic-foa",
+        "surround-5.1",
+        "examples/spatial-orbit",
+        "tools/check_spatial_audio.py",
+    )
+    missing = [fragment for fragment in required_readme if fragment not in readme]
+    if missing:
+        fail("README lacks U16 contract: " + ", ".join(missing))
+
+    contract = (ROOT / "docs/spatial-audio-and-ambisonics.md").read_text(
+        encoding="utf-8"
+    )
+    required_contract = (
+        "PreparedSpatialScene",
+        "AmbiX",
+        "W, Y, Z, X",
+        "post-fader",
+        "allocation-stable",
+        "restart",
+    )
+    missing = [fragment for fragment in required_contract if fragment not in contract]
+    if missing:
+        fail("spatial-audio document lacks: " + ", ".join(missing))
+
+    spatial_source = (ROOT / "crates/mcore-spatial/src/lib.rs").read_text(
+        encoding="utf-8"
+    )
+    for fragment in (
+        "#![forbid(unsafe_code)]",
+        "PreparedSpatialScene",
+        "AmbisonicCoefficients",
+        "AmbisonicFirstOrder",
+        "Surround51",
+        "FRAC_1_SQRT_2",
+    ):
+        if fragment not in spatial_source:
+            fail(f"spatial runtime lacks {fragment}")
+
+    scheduler_manifest = (ROOT / "crates/mcore-scheduler/Cargo.toml").read_text(
+        encoding="utf-8"
+    )
+    engine_manifest = (ROOT / "crates/mcore-engine/Cargo.toml").read_text(
+        encoding="utf-8"
+    )
+    for manifest, name in (
+        (scheduler_manifest, "scheduler"),
+        (engine_manifest, "engine"),
+    ):
+        if "mcore-spatial" not in manifest:
+            fail(f"{name} does not use the prepared spatial scene")
+
+    engine_source = (ROOT / "crates/mcore-engine/src/sine.rs").read_text(
+        encoding="utf-8"
+    )
+    for fragment in (
+        "spatial_source_blocks",
+        "process_interleaved",
+        "decode_frame",
+        "SpatialSceneMismatch",
+    ):
+        if fragment not in engine_source:
+            fail(f"engine spatial path lacks {fragment}")
+
+    example = (ROOT / "examples/spatial-orbit/spatial.mcore").read_text(
+        encoding="utf-8"
+    )
+    for fragment in ("decoder ambisonic-foa", "source low", "source high"):
+        if fragment not in example:
+            fail(f"spatial example lacks {fragment}")
+
+    roadmap = (ROOT / "docs/roadmap.md").read_text(encoding="utf-8")
+    if "`spatial-audio-and-ambisonics` — U16" not in roadmap:
+        fail("roadmap omits U16 stage")
+    if "| U16 | Пространственная сцена и Ambisonics | нет | завершено этапом 14 |" not in roadmap:
+        fail("roadmap does not mark U16 completed")
+
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    if "python3 tools/check_spatial_audio.py" not in workflow:
+        fail("CI does not execute the spatial-audio integration check")
+
 def main() -> None:
     check_required_files()
     check_text_files()
@@ -447,6 +539,7 @@ def main() -> None:
     check_editor_sampler_materialization_contract()
     check_arrangement_capture_contract()
     check_plugin_hosting_contract()
+    check_spatial_audio_contract()
     check_realtime_output_contract()
     check_hot_reload_contract()
     check_mixer_automation_contract()

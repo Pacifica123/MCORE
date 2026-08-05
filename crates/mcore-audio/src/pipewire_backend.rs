@@ -5,7 +5,7 @@ use crate::{
 };
 use std::env;
 use std::io::Write;
-use std::mem::size_of;
+use std::mem::{size_of, size_of_val};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -44,7 +44,8 @@ impl OutputBackend for PipeWireBackend {
         mut renderer: RealtimeRenderer,
         stop: StopToken,
     ) -> Result<PlaybackReport, AudioError> {
-        let arguments = player_arguments(self.descriptor);
+        let channels = renderer.output_channels();
+        let arguments = player_arguments(self.descriptor, channels);
         let mut child = Command::new(&self.program)
             .args(&arguments)
             .stdin(Stdio::piped())
@@ -64,9 +65,22 @@ impl OutputBackend for PipeWireBackend {
             })?;
 
         let counters = Arc::new(RealtimeCounters::default());
-        let mut left = vec![0.0f32; self.descriptor.block_frames];
-        let mut right = vec![0.0f32; self.descriptor.block_frames];
-        let mut interleaved = vec![0u8; self.descriptor.block_frames * 2 * size_of::<f32>()];
+        let sample_count = self
+            .descriptor
+            .block_frames
+            .checked_mul(channels)
+            .ok_or_else(|| {
+                AudioError::InvalidConfiguration(
+                    "PipeWire block geometry exceeds addressable memory".to_owned(),
+                )
+            })?;
+        let byte_count = sample_count.checked_mul(size_of::<f32>()).ok_or_else(|| {
+            AudioError::InvalidConfiguration(
+                "PipeWire encoded block exceeds addressable memory".to_owned(),
+            )
+        })?;
+        let mut interleaved = vec![0.0f32; sample_count];
+        let mut encoded = vec![0u8; byte_count];
         let block_deadline = Duration::from_secs_f64(
             self.descriptor.block_frames as f64 / f64::from(self.descriptor.sample_rate),
         );
@@ -76,10 +90,10 @@ impl OutputBackend for PipeWireBackend {
                 break;
             }
             let started_at = Instant::now();
-            let report = renderer.process_stereo(&mut left, &mut right)?;
+            let report = renderer.process_interleaved(&mut interleaved)?;
             counters.record_block(report);
-            interleave_f32(&left, &right, &mut interleaved);
-            if let Err(source) = input.write_all(&interleaved) {
+            encode_f32(&interleaved, &mut encoded);
+            if let Err(source) = input.write_all(&encoded) {
                 drop(input);
                 let _ = child.wait();
                 return Err(AudioError::Io {
@@ -150,48 +164,56 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
-fn player_arguments(descriptor: OutputDescriptor) -> Vec<String> {
-    vec![
+fn player_arguments(descriptor: OutputDescriptor, channels: usize) -> Vec<String> {
+    let mut arguments = vec![
         "--playback".to_owned(),
         "--raw".to_owned(),
         format!("--rate={}", descriptor.sample_rate),
-        "--channels=2".to_owned(),
-        "--channel-map=stereo".to_owned(),
+        format!("--channels={channels}"),
         "--format=f32".to_owned(),
         format!("--latency={}", descriptor.block_frames),
         "--media-role=Music".to_owned(),
         r#"--properties={"node.name":"mcore","node.description":"MCORE"}"#.to_owned(),
-        "-".to_owned(),
-    ]
+    ];
+    let channel_map = match channels {
+        2 => Some("stereo"),
+        4 => Some("AUX0,AUX1,AUX2,AUX3"),
+        6 => Some("FL,FR,FC,LFE,SL,SR"),
+        _ => None,
+    };
+    if let Some(channel_map) = channel_map {
+        arguments.insert(4, format!("--channel-map={channel_map}"));
+    }
+    arguments.push("-".to_owned());
+    arguments
 }
 
-fn interleave_f32(left: &[f32], right: &[f32], destination: &mut [u8]) {
-    debug_assert_eq!(left.len(), right.len());
-    debug_assert_eq!(destination.len(), left.len() * 2 * size_of::<f32>());
-    for ((left, right), frame) in left
+fn encode_f32(samples: &[f32], destination: &mut [u8]) {
+    debug_assert_eq!(destination.len(), size_of_val(samples));
+    for (sample, bytes) in samples
         .iter()
-        .zip(right)
-        .zip(destination.chunks_exact_mut(2 * size_of::<f32>()))
+        .zip(destination.chunks_exact_mut(size_of::<f32>()))
     {
-        let (left_bytes, right_bytes) = frame.split_at_mut(size_of::<f32>());
-        left_bytes.copy_from_slice(&left.to_ne_bytes());
-        right_bytes.copy_from_slice(&right.to_ne_bytes());
+        bytes.copy_from_slice(&sample.to_ne_bytes());
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{interleave_f32, player_arguments};
+    use super::{encode_f32, player_arguments};
     use crate::{BackendKind, OutputDescriptor};
 
     #[test]
     fn pipewire_arguments_fix_raw_stereo_geometry() {
-        let arguments = player_arguments(OutputDescriptor {
-            backend: BackendKind::PipeWire,
-            implementation: "test",
-            sample_rate: 44_100,
-            block_frames: 127,
-        });
+        let arguments = player_arguments(
+            OutputDescriptor {
+                backend: BackendKind::PipeWire,
+                implementation: "test",
+                sample_rate: 44_100,
+                block_frames: 127,
+            },
+            2,
+        );
 
         assert!(arguments.iter().any(|value| value == "--raw"));
         assert!(arguments.iter().any(|value| value == "--rate=44100"));
@@ -202,9 +224,28 @@ mod tests {
     }
 
     #[test]
-    fn interleaving_preserves_left_right_order() {
+    fn pipewire_arguments_expose_foa_channel_geometry() {
+        let arguments = player_arguments(
+            OutputDescriptor {
+                backend: BackendKind::PipeWire,
+                implementation: "test",
+                sample_rate: 48_000,
+                block_frames: 256,
+            },
+            4,
+        );
+        assert!(arguments.iter().any(|value| value == "--channels=4"));
+        assert!(
+            arguments
+                .iter()
+                .any(|value| value == "--channel-map=AUX0,AUX1,AUX2,AUX3")
+        );
+    }
+
+    #[test]
+    fn encoding_preserves_interleaved_order() {
         let mut bytes = [0u8; 16];
-        interleave_f32(&[0.25, -0.5], &[0.75, 1.0], &mut bytes);
+        encode_f32(&[0.25, 0.75, -0.5, 1.0], &mut bytes);
 
         let samples = bytes
             .chunks_exact(4)

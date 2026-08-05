@@ -1,0 +1,25 @@
+// U16 reference scene: two independent post-fader buses enter one FOA scene.
+
+tuning twelve = edo(12, period: 2/1, reference: 440 Hz)
+clock main = tempo(120 bpm) * meter(4/4)
+instrument sine = builtin.sine()
+
+bus master = master(gain: 3/4, pan: 0)
+bus low = group(output: master, gain: 3/4, pan: 0)
+bus high = group(output: master, gain: 3/4, pan: 0)
+
+track low(clock: main, tuning: twelve, instrument: sine) -> low {
+    play seq(
+        note(-12, duration: 1/2, velocity: 3/5),
+        note(-5, duration: 1/2, velocity: 3/5),
+        note(0, duration: 1, velocity: 3/5),
+    )
+}
+
+track high(clock: main, tuning: twelve, instrument: sine) -> high {
+    play seq(
+        note(7, duration: 1/2, velocity: 2/5),
+        note(11, duration: 1/2, velocity: 2/5),
+        note(14, duration: 1, velocity: 2/5),
+    )
+}

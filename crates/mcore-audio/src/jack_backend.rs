@@ -118,6 +118,12 @@ impl OutputBackend for JackBackend {
         renderer: RealtimeRenderer,
         stop: StopToken,
     ) -> Result<PlaybackReport, AudioError> {
+        if renderer.output_channels() != 2 {
+            return Err(AudioError::UnsupportedOutputChannels {
+                backend: BackendKind::Jack,
+                channels: renderer.output_channels(),
+            });
+        }
         let counters = Arc::new(RealtimeCounters::default());
         let finished = Arc::new(AtomicBool::new(false));
         let geometry_changed = Arc::new(AtomicBool::new(false));

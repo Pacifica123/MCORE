@@ -20,6 +20,7 @@ use mcore_domain::{
     TrackId, UnitValue,
 };
 use mcore_plugin::PreparedPluginGraph;
+use mcore_spatial::{PreparedSpatialScene, SpatialPrepareError, SpatialScene};
 pub use mixer::{
     MAX_AUTOMATION_LANES, MAX_DELAY_FRAMES, MAX_MIXER_BUSES, MAX_MIXER_PARAMETERS,
     MAX_MIXER_ROUTES, MixerSnapshot, ParameterIndex, PreparedAutomationLane,
@@ -154,6 +155,7 @@ pub struct ExecutionSnapshot {
     mixer: MixerSnapshot,
     assets: PreparedAssetBank,
     plugins: PreparedPluginGraph,
+    spatial: PreparedSpatialScene,
     arrangement: Option<PreparedArrangement>,
     first_frame: Option<i64>,
     end_frame: Option<i64>,
@@ -182,6 +184,10 @@ impl ExecutionSnapshot {
 
     pub const fn plugins(&self) -> &PreparedPluginGraph {
         &self.plugins
+    }
+
+    pub const fn spatial(&self) -> &PreparedSpatialScene {
+        &self.spatial
     }
 
     pub const fn arrangement(&self) -> Option<&PreparedArrangement> {
@@ -342,6 +348,25 @@ pub fn prepare_snapshot_with_block(
     prepare_snapshot_with_assets(document, sample_rate, block_frames, assets)
 }
 
+pub fn prepare_snapshot_with_spatial(
+    document: &ProjectDocument,
+    sample_rate: SampleRate,
+    block_frames: usize,
+    spatial: SpatialScene,
+) -> Result<ExecutionSnapshot, ScheduleError> {
+    let assets = PreparedAssetBank::empty(sample_rate.get())
+        .expect("validated scheduler sample rate is positive");
+    prepare_snapshot_with_assets_plugins_spatial_for_route(
+        document,
+        sample_rate,
+        block_frames,
+        assets,
+        PreparedPluginGraph::empty(),
+        spatial,
+        None,
+    )
+}
+
 pub fn prepare_snapshot_with_assets(
     document: &ProjectDocument,
     sample_rate: SampleRate,
@@ -376,6 +401,26 @@ pub fn prepare_snapshot_with_assets_plugins_for_route(
     plugins: PreparedPluginGraph,
     route: Option<&str>,
 ) -> Result<ExecutionSnapshot, ScheduleError> {
+    prepare_snapshot_with_assets_plugins_spatial_for_route(
+        document,
+        sample_rate,
+        block_frames,
+        assets,
+        plugins,
+        SpatialScene::stereo_passthrough(),
+        route,
+    )
+}
+
+pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
+    document: &ProjectDocument,
+    sample_rate: SampleRate,
+    block_frames: usize,
+    assets: PreparedAssetBank,
+    plugins: PreparedPluginGraph,
+    spatial_scene: SpatialScene,
+    route: Option<&str>,
+) -> Result<ExecutionSnapshot, ScheduleError> {
     document
         .validate()
         .map_err(ScheduleError::InvalidDocument)?;
@@ -389,6 +434,10 @@ pub fn prepare_snapshot_with_assets_plugins_for_route(
     let clocks = ClockTable::new(&document.clocks, sample_rate)?;
     let clock_boundaries = clocks.boundary_grids(&document.clocks)?;
     let mixer = mixer::prepare_mixer(document, &clocks, block_frames)?;
+    let spatial = PreparedSpatialScene::prepare(spatial_scene, mixer.master_bus(), |bus| {
+        mixer.bus_index(bus)
+    })
+    .map_err(ScheduleError::Spatial)?;
     let tunings = document
         .tunings
         .iter()
@@ -514,6 +563,7 @@ pub fn prepare_snapshot_with_assets_plugins_for_route(
         mixer,
         assets,
         plugins,
+        spatial,
         arrangement: resolved.arrangement,
         first_frame,
         end_frame,
@@ -542,6 +592,7 @@ pub enum ScheduleError {
         expected: u32,
         actual: u32,
     },
+    Spatial(SpatialPrepareError),
     RouteWithoutArrangement(String),
     UnknownArrangementRoute {
         arrangement_id: ArrangementId,
@@ -621,6 +672,7 @@ impl fmt::Display for ScheduleError {
                 formatter,
                 "prepared assets use {actual} Hz but the schedule uses {expected} Hz"
             ),
+            Self::Spatial(error) => error.fmt(formatter),
             Self::RouteWithoutArrangement(route) => write!(
                 formatter,
                 "route {route:?} was selected, but the project has no arrangement graph"
@@ -727,6 +779,7 @@ impl Error for ScheduleError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::InvalidDocument(error) => Some(error),
+            Self::Spatial(error) => Some(error),
             Self::Arithmetic { source, .. } => Some(source),
             Self::FrameBoundary { source, .. } => Some(source),
             Self::AutomationFrameBoundary { source, .. } => Some(source),

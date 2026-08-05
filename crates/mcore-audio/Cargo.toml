@@ -19,5 +19,8 @@ mcore-domain = { path = "../mcore-domain" }
 mcore-scheduler = { path = "../mcore-scheduler" }
 rtrb = "=0.3.4"
 
+[dev-dependencies]
+mcore-spatial = { path = "../mcore-spatial" }
+
 [lints]
 workspace = true

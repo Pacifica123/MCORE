@@ -9,7 +9,6 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const CHANNELS: u16 = 2;
 const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
 const FNV_PRIME: u64 = 0x100000001b3;
 const PCM_HEADER_BYTES: u64 = 44;
@@ -32,8 +31,8 @@ impl WavEncoding {
         }
     }
 
-    pub const fn bytes_per_frame(self) -> u16 {
-        CHANNELS * (self.bits_per_sample() / 8)
+    pub const fn bytes_per_frame(self, channels: u16) -> u16 {
+        channels * (self.bits_per_sample() / 8)
     }
 
     const fn format_tag(self) -> u16 {
@@ -106,6 +105,7 @@ pub struct RenderReport {
     pub output: PathBuf,
     pub encoding: WavEncoding,
     pub sample_rate: u32,
+    pub output_channels: u16,
     pub block_frames: usize,
     pub timeline_frames: u64,
     pub tail_frames: u64,
@@ -144,10 +144,13 @@ pub fn render_snapshot_to_wav(
     let output_frames = timeline_frames
         .checked_add(options.tail_frames)
         .ok_or(WavRenderError::FrameCountOverflow)?;
+    let output_channels = u16::try_from(snapshot.spatial().output_channels())
+        .map_err(|_| WavRenderError::TooManyChannels)?;
     let sizes = WaveSizes::new(
         output_frames,
         options.encoding,
         snapshot.sample_rate().get(),
+        output_channels,
     )?;
 
     let output = output.as_ref().to_path_buf();
@@ -162,6 +165,7 @@ pub fn render_snapshot_to_wav(
         &mut writer,
         options.encoding,
         snapshot.sample_rate().get(),
+        output_channels,
         output_frames,
         sizes,
     )?;
@@ -170,8 +174,11 @@ pub fn render_snapshot_to_wav(
     if block_frames == 0 {
         return Err(WavRenderError::ZeroBlockSize);
     }
-    let mut left = vec![0.0f32; block_frames];
-    let mut right = vec![0.0f32; block_frames];
+    let channel_count = usize::from(output_channels);
+    let block_samples = block_frames
+        .checked_mul(channel_count)
+        .ok_or(WavRenderError::FrameCountOverflow)?;
+    let mut interleaved = vec![0.0f32; block_samples];
     let mut engine = SineEngine::new_offline(snapshot, options.maximum_voices)
         .map_err(WavRenderError::Engine)?;
     let mut remaining = output_frames;
@@ -180,8 +187,11 @@ pub fn render_snapshot_to_wav(
     while remaining > 0 {
         let frames = usize::try_from(remaining.min(block_frames as u64))
             .map_err(|_| WavRenderError::FrameCountOutsideU64)?;
+        let samples = frames
+            .checked_mul(channel_count)
+            .ok_or(WavRenderError::FrameCountOverflow)?;
         let report = engine
-            .process_block(&mut left[..frames], &mut right[..frames])
+            .process_interleaved(&mut interleaved[..samples])
             .map_err(WavRenderError::Process)?;
         accumulator.started_notes += report.started_notes;
         accumulator.stolen_voices += report.stolen_voices;
@@ -190,11 +200,19 @@ pub fn render_snapshot_to_wav(
         accumulator.plugin_bypassed_nodes += report.plugin_bypassed_nodes;
         accumulator.plugin_failed_nodes += report.plugin_failed_nodes;
 
-        for (frame_index, (left_sample, right_sample)) in
-            left[..frames].iter().zip(&right[..frames]).enumerate()
+        let labels = engine.output_channel_labels();
+        for (frame_index, frame) in interleaved[..samples]
+            .chunks_exact(channel_count)
+            .enumerate()
         {
-            accumulator.write_sample(&mut writer, *left_sample, frame_index, "left")?;
-            accumulator.write_sample(&mut writer, *right_sample, frame_index, "right")?;
+            for (channel_index, sample) in frame.iter().enumerate() {
+                accumulator.write_sample(
+                    &mut writer,
+                    *sample,
+                    frame_index,
+                    labels[channel_index],
+                )?;
+            }
         }
         remaining -= frames as u64;
     }
@@ -207,7 +225,7 @@ pub fn render_snapshot_to_wav(
     drop(file);
     temporary.publish(&output, options.overwrite)?;
 
-    let sample_count = output_frames.saturating_mul(u64::from(CHANNELS));
+    let sample_count = output_frames.saturating_mul(u64::from(output_channels));
     let rms = if sample_count == 0 {
         0.0
     } else {
@@ -218,6 +236,7 @@ pub fn render_snapshot_to_wav(
         output,
         encoding: options.encoding,
         sample_rate: engine.snapshot().sample_rate().get(),
+        output_channels,
         block_frames,
         timeline_frames,
         tail_frames: options.tail_frames,
@@ -277,8 +296,9 @@ impl WaveSizes {
         output_frames: u64,
         encoding: WavEncoding,
         sample_rate: u32,
+        channels: u16,
     ) -> Result<Self, WavRenderError> {
-        let block_align = encoding.bytes_per_frame();
+        let block_align = encoding.bytes_per_frame(channels);
         let data_bytes = output_frames
             .checked_mul(u64::from(block_align))
             .ok_or(WavRenderError::WaveTooLarge)?;
@@ -310,6 +330,7 @@ fn write_header(
     writer: &mut impl Write,
     encoding: WavEncoding,
     sample_rate: u32,
+    channels: u16,
     output_frames: u64,
     sizes: WaveSizes,
 ) -> Result<(), WavRenderError> {
@@ -319,7 +340,7 @@ fn write_header(
     writer.write_all(b"fmt ").map_err(WavRenderError::Io)?;
     write_u32(writer, 16)?;
     write_u16(writer, encoding.format_tag())?;
-    write_u16(writer, CHANNELS)?;
+    write_u16(writer, channels)?;
     write_u32(writer, sample_rate)?;
     write_u32(writer, sizes.byte_rate)?;
     write_u16(writer, sizes.block_align)?;
@@ -508,6 +529,7 @@ pub enum WavRenderError {
     FrameCountOutsideU64,
     FrameCountOverflow,
     WaveTooLarge,
+    TooManyChannels,
     WrongExtension(PathBuf),
     MissingFileName(PathBuf),
     MissingParent(PathBuf),
@@ -535,6 +557,9 @@ impl fmt::Display for WavRenderError {
                 write!(formatter, "offline render frame count is out of range")
             }
             Self::FrameCountOverflow => write!(formatter, "render tail exceeds the frame timeline"),
+            Self::TooManyChannels => {
+                write!(formatter, "spatial decoder channel count does not fit WAV")
+            }
             Self::WaveTooLarge => {
                 write!(
                     formatter,
@@ -597,6 +622,7 @@ impl Error for WavRenderError {
             | Self::FrameCountOutsideU64
             | Self::FrameCountOverflow
             | Self::WaveTooLarge
+            | Self::TooManyChannels
             | Self::WrongExtension(_)
             | Self::MissingFileName(_)
             | Self::MissingParent(_)
@@ -843,7 +869,7 @@ mod tests {
     #[test]
     fn classic_wave_limit_is_checked_before_rendering() {
         assert!(matches!(
-            WaveSizes::new(u64::from(u32::MAX), WavEncoding::Float32, 48_000),
+            WaveSizes::new(u64::from(u32::MAX), WavEncoding::Float32, 48_000, 2),
             Err(WavRenderError::WaveTooLarge)
         ));
     }

@@ -14,6 +14,7 @@ mcore-domain = { path = "../mcore-domain" }
 mcore-project = { path = "../mcore-project" }
 mcore-plugin = { path = "../mcore-plugin" }
 mcore-scheduler = { path = "../mcore-scheduler" }
+mcore-spatial = { path = "../mcore-spatial" }
 
 [dev-dependencies]
 mcore-engine = { path = "../mcore-engine" }

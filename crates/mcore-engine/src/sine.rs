@@ -3,6 +3,7 @@ use mcore_domain::InstrumentKind;
 use mcore_mixer::{MixerConfigError, MixerRuntime, StereoFrame};
 use mcore_plugin::{PluginGraphRuntime, PluginRuntimeConfigError};
 use mcore_scheduler::ExecutionSnapshot;
+use mcore_spatial::MAX_OUTPUT_CHANNELS;
 use std::error::Error;
 use std::f64::consts::TAU;
 use std::fmt;
@@ -48,6 +49,10 @@ pub struct SineEngine {
     voices: Vec<Voice>,
     mixer: MixerRuntime,
     plugins: PluginGraphRuntime,
+    spatial_source_blocks: Vec<Vec<StereoFrame>>,
+    master_left: Vec<f32>,
+    master_right: Vec<f32>,
+    output_blocks: Vec<Vec<f32>>,
     next_note: usize,
     frame: i64,
     stolen_voices: u64,
@@ -92,11 +97,18 @@ impl SineEngine {
             )
         }
         .map_err(EngineConfigError::Plugins)?;
+        let block_frames = snapshot.block_frames();
+        let spatial_sources = snapshot.spatial().sources().len();
+        let output_channels = snapshot.spatial().output_channels();
         let mut engine = Self {
             snapshot,
             voices: vec![Voice::default(); maximum_voices],
             mixer,
             plugins,
+            spatial_source_blocks: vec![vec![StereoFrame::ZERO; block_frames]; spatial_sources],
+            master_left: vec![0.0; block_frames],
+            master_right: vec![0.0; block_frames],
+            output_blocks: vec![vec![0.0; block_frames]; output_channels],
             next_note: 0,
             frame: 0,
             stolen_voices: 0,
@@ -125,6 +137,14 @@ impl SineEngine {
         self.stolen_voices
     }
 
+    pub fn output_channels(&self) -> usize {
+        self.snapshot.spatial().output_channels()
+    }
+
+    pub fn output_channel_labels(&self) -> &'static [&'static str] {
+        self.snapshot.spatial().channel_labels()
+    }
+
     pub fn replace_snapshot(
         &mut self,
         snapshot: Arc<ExecutionSnapshot>,
@@ -143,6 +163,9 @@ impl SineEngine {
         }
         if snapshot.plugins() != self.snapshot.plugins() {
             return Err(SnapshotSwapError::PluginGraphMismatch);
+        }
+        if snapshot.spatial() != self.snapshot.spatial() {
+            return Err(SnapshotSwapError::SpatialSceneMismatch);
         }
 
         let previous = std::mem::replace(&mut self.snapshot, snapshot);
@@ -175,7 +198,7 @@ impl SineEngine {
         &mut self,
         left: &mut [f32],
         right: &mut [f32],
-        mut capture: Option<&mut CaptureProcessor>,
+        capture: Option<&mut CaptureProcessor>,
     ) -> Result<ProcessReport, ProcessError> {
         if left.len() != right.len() {
             return Err(ProcessError::ChannelLengthMismatch {
@@ -183,14 +206,111 @@ impl SineEngine {
                 right: right.len(),
             });
         }
-        let frame_count =
-            i64::try_from(left.len()).map_err(|_| ProcessError::BlockLengthOutsideI64)?;
+        if self.output_channels() != 2 {
+            return Err(ProcessError::OutputChannelCountMismatch {
+                expected: 2,
+                actual: self.output_channels(),
+            });
+        }
+        self.validate_timeline_advance(left.len())?;
+        let mut capture = capture;
+        let mut report = ProcessReport::default();
+        let maximum = self.snapshot.block_frames();
+        for offset in (0..left.len()).step_by(maximum) {
+            let end = offset.saturating_add(maximum).min(left.len());
+            let frames = end - offset;
+            let chunk = self.process_internal(frames, capture.as_deref_mut())?;
+            left[offset..end].copy_from_slice(&self.output_blocks[0][..frames]);
+            right[offset..end].copy_from_slice(&self.output_blocks[1][..frames]);
+            report.accumulate(chunk);
+        }
+        Ok(report)
+    }
+
+    pub fn process_interleaved(
+        &mut self,
+        output: &mut [f32],
+    ) -> Result<ProcessReport, ProcessError> {
+        self.process_interleaved_inner(output, None)
+    }
+
+    pub fn process_interleaved_with_capture(
+        &mut self,
+        output: &mut [f32],
+        capture: &mut CaptureProcessor,
+    ) -> Result<ProcessReport, ProcessError> {
+        self.process_interleaved_inner(output, Some(capture))
+    }
+
+    fn process_interleaved_inner(
+        &mut self,
+        output: &mut [f32],
+        capture: Option<&mut CaptureProcessor>,
+    ) -> Result<ProcessReport, ProcessError> {
+        let channels = self.output_channels();
+        if output.len() % channels != 0 {
+            return Err(ProcessError::InterleavedLengthMismatch {
+                samples: output.len(),
+                channels,
+            });
+        }
+        let frames = output.len() / channels;
+        self.validate_timeline_advance(frames)?;
+        let mut capture = capture;
+        let mut report = ProcessReport::default();
+        let maximum = self.snapshot.block_frames();
+        for frame_offset in (0..frames).step_by(maximum) {
+            let frame_end = frame_offset.saturating_add(maximum).min(frames);
+            let chunk_frames = frame_end - frame_offset;
+            let chunk = self.process_internal(chunk_frames, capture.as_deref_mut())?;
+            let sample_start = frame_offset * channels;
+            let sample_end = frame_end * channels;
+            for (local_frame, frame) in output[sample_start..sample_end]
+                .chunks_exact_mut(channels)
+                .enumerate()
+            {
+                for (channel_index, sample) in frame.iter_mut().enumerate() {
+                    *sample = self.output_blocks[channel_index][local_frame];
+                }
+            }
+            report.accumulate(chunk);
+        }
+        Ok(report)
+    }
+
+    fn validate_timeline_advance(&self, frames: usize) -> Result<(), ProcessError> {
+        let frame_count = i64::try_from(frames).map_err(|_| ProcessError::BlockLengthOutsideI64)?;
+        self.frame
+            .checked_add(frame_count)
+            .ok_or(ProcessError::TimelineOverflow)?;
+        Ok(())
+    }
+
+    fn process_internal(
+        &mut self,
+        frames: usize,
+        mut capture: Option<&mut CaptureProcessor>,
+    ) -> Result<ProcessReport, ProcessError> {
+        if frames > self.snapshot.block_frames() {
+            return Err(ProcessError::BlockExceedsPreparedSize {
+                requested: frames,
+                maximum: self.snapshot.block_frames(),
+            });
+        }
+        let frame_count = i64::try_from(frames).map_err(|_| ProcessError::BlockLengthOutsideI64)?;
         self.frame
             .checked_add(frame_count)
             .ok_or(ProcessError::TimelineOverflow)?;
 
-        left.fill(0.0);
-        right.fill(0.0);
+        self.master_left[..frames].fill(0.0);
+        self.master_right[..frames].fill(0.0);
+        for channel in &mut self.output_blocks {
+            channel[..frames].fill(0.0);
+        }
+        for source in &mut self.spatial_source_blocks {
+            source[..frames].fill(StereoFrame::ZERO);
+        }
+
         let stolen_before = self.stolen_voices;
         let mut started_notes = 0u64;
         let mut ended_voices = 0u64;
@@ -205,7 +325,7 @@ impl SineEngine {
             .as_deref()
             .map_or(0, CaptureProcessor::completed_loops);
 
-        for (left_sample, right_sample) in left.iter_mut().zip(right.iter_mut()) {
+        for frame_offset in 0..frames {
             ended_voices += self.release_finished(self.frame);
             started_notes += self.trigger_ready(self.frame);
 
@@ -268,15 +388,50 @@ impl SineEngine {
                     capture.record_stereo(captured.left, captured.right);
                 }
             }
-            *left_sample = mixed.left;
-            *right_sample = mixed.right;
+            self.master_left[frame_offset] = mixed.left;
+            self.master_right[frame_offset] = mixed.right;
+            for (source_index, source) in self.snapshot.spatial().sources().iter().enumerate() {
+                self.spatial_source_blocks[source_index][frame_offset] =
+                    self.mixer.post_fader_bus(source.bus_index());
+            }
             feedback_clamps += mixer_report.feedback_clamps;
             self.frame += 1;
         }
 
-        let plugin_report = self.plugins.process_stereo(left, right);
+        let plugin_report = self.plugins.process_stereo(
+            &mut self.master_left[..frames],
+            &mut self.master_right[..frames],
+        );
+        let spatial = self.snapshot.spatial();
+        let master_bus = self.snapshot.mixer().master_bus();
+        let source_blocks = &self.spatial_source_blocks;
+        let master_left = &self.master_left;
+        let master_right = &self.master_right;
+        let output_blocks = &mut self.output_blocks;
+        let mut decoded = [0.0f32; MAX_OUTPUT_CHANNELS];
+        for frame_index in 0..frames {
+            spatial.decode_frame(
+                |source_index, bus_index| {
+                    if bus_index == master_bus {
+                        (master_left[frame_index], master_right[frame_index])
+                    } else {
+                        let frame = source_blocks[source_index][frame_index];
+                        (frame.left, frame.right)
+                    }
+                },
+                &mut decoded,
+            );
+            for (channel, sample) in output_blocks
+                .iter_mut()
+                .zip(decoded.iter())
+                .take(spatial.output_channels())
+            {
+                channel[frame_index] = *sample;
+            }
+        }
+
         Ok(ProcessReport {
-            frames: left.len(),
+            frames,
             started_notes,
             ended_voices,
             stolen_voices: self.stolen_voices - stolen_before,
@@ -422,6 +577,7 @@ pub enum SnapshotSwapError {
     SampleRateMismatch { current: u32, replacement: u32 },
     BlockSizeMismatch { current: usize, replacement: usize },
     PluginGraphMismatch,
+    SpatialSceneMismatch,
 }
 
 impl fmt::Display for SnapshotSwapError {
@@ -445,6 +601,10 @@ impl fmt::Display for SnapshotSwapError {
                 formatter,
                 "cannot replace the prepared plugin graph inside the audio callback; restart the realtime session"
             ),
+            Self::SpatialSceneMismatch => write!(
+                formatter,
+                "cannot replace the prepared spatial scene inside the audio callback; restart the realtime session"
+            ),
         }
     }
 }
@@ -454,11 +614,15 @@ impl Error for SnapshotSwapError {}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProcessError {
     ChannelLengthMismatch { left: usize, right: usize },
+    OutputChannelCountMismatch { expected: usize, actual: usize },
+    InterleavedLengthMismatch { samples: usize, channels: usize },
+    BlockExceedsPreparedSize { requested: usize, maximum: usize },
     BlockLengthOutsideI64,
     TimelineOverflow,
     SnapshotSampleRateMismatch { current: u32, replacement: u32 },
     SnapshotBlockSizeMismatch { current: usize, replacement: usize },
     SnapshotPluginGraphMismatch,
+    SnapshotSpatialSceneMismatch,
 }
 
 impl fmt::Display for ProcessError {
@@ -470,6 +634,18 @@ impl fmt::Display for ProcessError {
                     "stereo channel lengths differ: left={left}, right={right}"
                 )
             }
+            Self::OutputChannelCountMismatch { expected, actual } => write!(
+                formatter,
+                "audio API expected {expected} output channels but the spatial decoder has {actual}"
+            ),
+            Self::InterleavedLengthMismatch { samples, channels } => write!(
+                formatter,
+                "interleaved output has {samples} samples, not a whole number of {channels}-channel frames"
+            ),
+            Self::BlockExceedsPreparedSize { requested, maximum } => write!(
+                formatter,
+                "audio block has {requested} frames but the snapshot prepared only {maximum}"
+            ),
             Self::BlockLengthOutsideI64 => {
                 write!(formatter, "audio block length exceeds the i64 timeline")
             }
@@ -491,6 +667,10 @@ impl fmt::Display for ProcessError {
             Self::SnapshotPluginGraphMismatch => write!(
                 formatter,
                 "realtime plugin graph changed; restart the session to rebuild isolated hosts"
+            ),
+            Self::SnapshotSpatialSceneMismatch => write!(
+                formatter,
+                "realtime spatial scene changed; restart the session to rebuild output geometry"
             ),
         }
     }
@@ -516,11 +696,12 @@ impl From<SnapshotSwapError> for ProcessError {
                 replacement,
             },
             SnapshotSwapError::PluginGraphMismatch => Self::SnapshotPluginGraphMismatch,
+            SnapshotSwapError::SpatialSceneMismatch => Self::SnapshotSpatialSceneMismatch,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ProcessReport {
     pub frames: usize,
     pub started_notes: u64,
@@ -535,6 +716,22 @@ pub struct ProcessReport {
     pub plugin_failed_nodes: u64,
 }
 
+impl ProcessReport {
+    fn accumulate(&mut self, other: Self) {
+        self.frames += other.frames;
+        self.started_notes += other.started_notes;
+        self.ended_voices += other.ended_voices;
+        self.stolen_voices += other.stolen_voices;
+        self.feedback_clamps += other.feedback_clamps;
+        self.captured_frames += other.captured_frames;
+        self.looped_capture_frames += other.looped_capture_frames;
+        self.completed_capture_loops += other.completed_capture_loops;
+        self.plugin_processed_nodes += other.plugin_processed_nodes;
+        self.plugin_bypassed_nodes += other.plugin_bypassed_nodes;
+        self.plugin_failed_nodes += other.plugin_failed_nodes;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ProcessError, SineEngine};
@@ -544,7 +741,8 @@ mod tests {
         ProjectId, ProjectMetadata, Rational, Tempo, TimeUnit, Track, TrackId, Tuning, TuningId,
         TuningReference, UnitValue,
     };
-    use mcore_scheduler::{SampleRate, prepare_snapshot};
+    use mcore_scheduler::{SampleRate, prepare_snapshot, prepare_snapshot_with_spatial};
+    use mcore_spatial::SpatialScene;
     use std::sync::Arc;
 
     fn overlapping_document() -> ProjectDocument {
@@ -652,6 +850,42 @@ mod tests {
         assert_eq!(report.stolen_voices, 2);
         assert_eq!(engine.active_voices(), 1);
         assert!(left.iter().any(|sample| *sample != 0.0));
+    }
+
+    #[test]
+    fn ambisonic_scene_uses_four_channel_interleaved_output() {
+        let spatial = SpatialScene::parse(
+            "decoder ambisonic-foa
+source master bus:master azimuth=45 elevation=10 gain=1
+",
+        )
+        .expect("spatial scene");
+        let snapshot = prepare_snapshot_with_spatial(
+            &overlapping_document(),
+            SampleRate::new(48_000).expect("valid sample rate"),
+            64,
+            spatial,
+        )
+        .expect("valid spatial schedule");
+        let mut engine = SineEngine::new(Arc::new(snapshot), 4).expect("engine");
+        let mut interleaved = vec![0.0; 64 * 4];
+
+        let report = engine
+            .process_interleaved(&mut interleaved)
+            .expect("FOA block");
+
+        assert_eq!(report.frames, 64);
+        assert_eq!(engine.output_channels(), 4);
+        assert!(interleaved.iter().any(|sample| *sample != 0.0));
+        let mut left = [0.0; 1];
+        let mut right = [0.0; 1];
+        assert_eq!(
+            engine.process_block(&mut left, &mut right),
+            Err(ProcessError::OutputChannelCountMismatch {
+                expected: 2,
+                actual: 4,
+            })
+        );
     }
 
     #[test]

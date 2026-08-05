@@ -6,8 +6,8 @@ const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
 const FNV_PRIME: u64 = 0x100000001b3;
 
 pub struct HeadlessBackend {
-    left: Vec<f32>,
-    right: Vec<f32>,
+    block_frames: usize,
+    interleaved: Vec<f32>,
 }
 
 impl HeadlessBackend {
@@ -15,14 +15,17 @@ impl HeadlessBackend {
         if block_frames == 0 {
             return Err(HeadlessError::ZeroBlockSize);
         }
+        let samples = block_frames
+            .checked_mul(mcore_spatial::MAX_OUTPUT_CHANNELS)
+            .ok_or(HeadlessError::BlockSizeOverflow)?;
         Ok(Self {
-            left: vec![0.0; block_frames],
-            right: vec![0.0; block_frames],
+            block_frames,
+            interleaved: vec![0.0; samples],
         })
     }
 
-    pub fn block_frames(&self) -> usize {
-        self.left.len()
+    pub const fn block_frames(&self) -> usize {
+        self.block_frames
     }
 
     pub fn run_to_end(&mut self, engine: &mut SineEngine) -> Result<HeadlessReport, HeadlessError> {
@@ -37,6 +40,7 @@ impl HeadlessBackend {
         engine: &mut SineEngine,
         frames: u64,
     ) -> Result<HeadlessReport, HeadlessError> {
+        let channels = engine.output_channels();
         let mut remaining = frames;
         let mut rendered = 0u64;
         let mut peak = 0.0f32;
@@ -52,19 +56,20 @@ impl HeadlessBackend {
         while remaining > 0 {
             let block = usize::try_from(remaining.min(self.block_frames() as u64))
                 .map_err(|_| HeadlessError::FrameCountOutsideU64)?;
-            let report = engine.process_block(&mut self.left[..block], &mut self.right[..block])?;
+            let samples = block
+                .checked_mul(channels)
+                .ok_or(HeadlessError::BlockSizeOverflow)?;
+            let report = engine.process_interleaved(&mut self.interleaved[..samples])?;
             started_notes += report.started_notes;
             feedback_clamps += report.feedback_clamps;
             plugin_processed_nodes += report.plugin_processed_nodes;
             plugin_bypassed_nodes += report.plugin_bypassed_nodes;
             plugin_failed_nodes += report.plugin_failed_nodes;
 
-            for (left, right) in self.left[..block].iter().zip(&self.right[..block]) {
-                peak = peak.max(left.abs()).max(right.abs());
-                sum_squares += f64::from(*left) * f64::from(*left);
-                sum_squares += f64::from(*right) * f64::from(*right);
-                checksum = hash_sample(checksum, *left);
-                checksum = hash_sample(checksum, *right);
+            for sample in &self.interleaved[..samples] {
+                peak = peak.max(sample.abs());
+                sum_squares += f64::from(*sample) * f64::from(*sample);
+                checksum = hash_sample(checksum, *sample);
             }
             let rendered_block =
                 u64::try_from(block).map_err(|_| HeadlessError::FrameCountOutsideU64)?;
@@ -72,7 +77,7 @@ impl HeadlessBackend {
             remaining -= rendered_block;
         }
 
-        let sample_count = rendered.saturating_mul(2);
+        let sample_count = rendered.saturating_mul(channels as u64);
         let rms = if sample_count == 0 {
             0.0
         } else {
@@ -81,6 +86,7 @@ impl HeadlessBackend {
 
         Ok(HeadlessReport {
             frames: rendered,
+            output_channels: channels,
             peak,
             rms,
             checksum,
@@ -105,6 +111,7 @@ fn hash_sample(mut hash: u64, sample: f32) -> u64 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HeadlessReport {
     pub frames: u64,
+    pub output_channels: usize,
     pub peak: f32,
     pub rms: f64,
     pub checksum: u64,
@@ -119,6 +126,7 @@ pub struct HeadlessReport {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HeadlessError {
     ZeroBlockSize,
+    BlockSizeOverflow,
     FrameCountOutsideU64,
     Process(ProcessError),
 }
@@ -127,6 +135,7 @@ impl fmt::Display for HeadlessError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ZeroBlockSize => write!(formatter, "headless block size must be positive"),
+            Self::BlockSizeOverflow => write!(formatter, "headless output buffer size overflow"),
             Self::FrameCountOutsideU64 => {
                 write!(formatter, "headless render frame count is out of range")
             }
@@ -139,7 +148,7 @@ impl Error for HeadlessError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Process(error) => Some(error),
-            Self::ZeroBlockSize | Self::FrameCountOutsideU64 => None,
+            Self::ZeroBlockSize | Self::BlockSizeOverflow | Self::FrameCountOutsideU64 => None,
         }
     }
 }
