@@ -35,6 +35,8 @@ jobs:
         run: python3 tools/check_plugin_hosting.py
       - name: Spatial audio decoders
         run: python3 tools/check_spatial_audio.py
+      - name: Editable 3D music view
+        run: python3 tools/check_editable_3d.py
       - name: Parse normative project
         run: cargo run --quiet -p mcore-cli -- check examples/first-pulse
       - name: Probe scheduler and synth

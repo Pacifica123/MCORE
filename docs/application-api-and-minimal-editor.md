@@ -55,7 +55,11 @@ execute(expected_revision, command) -> CommandResult + ApplicationSnapshot
 Поддержаны:
 
 - `SetBusGain`;
+- `SetEventPosition`;
 - `SetEventDegree`;
+- `SetEventDuration`;
+- `SetEventVelocity`;
+- `SetEventPan`;
 - `DeleteEvent`;
 - `MaterializeTrack`;
 - `Undo`;

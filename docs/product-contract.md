@@ -64,11 +64,16 @@ post-fader buses с FOA AmbiX emitters и выбирает stereo, binaural, FOA
 5.1 decoder. Realtime PipeWire и offline WAV используют один prepared scene и
 один engine path; проект без spatial manifest остаётся обычным stereo.
 
+Финальный MVP-патч завершил U13: локальный редактор получил project-local
+`view3d.mcore`, перспективную 3D-проекцию и обратные application-команды для
+position/degree/duration/velocity/pan. 3D не хранит музыкальную копию: точки
+остаются теми же стабильными событиями единого документа. Workspace помечен
+версией `0.1.0-mvp`; следующий release gate — `0.2.0-alpha.0`.
+
 ## Что сознательно идёт позже
 
 - полные Timeline и Piano Roll поверх уже существующего application API;
 - исполняемые адаптеры LV2 и VST3 поверх готовой process boundary;
-- редактируемая 3D-визуализация;
 - HRTF convolution, higher-order Ambisonics и speaker calibration.
 
 «Позже» здесь не означает отказ. Эти возможности должны учитываться границами

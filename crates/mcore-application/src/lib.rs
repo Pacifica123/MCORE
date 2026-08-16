@@ -25,10 +25,36 @@ static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ApplicationCommand {
-    SetBusGain { bus_id: String, gain: Rational },
-    SetEventDegree { event_id: String, degree: i64 },
-    DeleteEvent { event_id: String },
-    MaterializeTrack { track_id: String },
+    SetBusGain {
+        bus_id: String,
+        gain: Rational,
+    },
+    SetEventPosition {
+        event_id: String,
+        position: Rational,
+    },
+    SetEventDegree {
+        event_id: String,
+        degree: i64,
+    },
+    SetEventDuration {
+        event_id: String,
+        duration: Rational,
+    },
+    SetEventVelocity {
+        event_id: String,
+        velocity: Rational,
+    },
+    SetEventPan {
+        event_id: String,
+        pan: Rational,
+    },
+    DeleteEvent {
+        event_id: String,
+    },
+    MaterializeTrack {
+        track_id: String,
+    },
     Undo,
     Redo,
     Save,
@@ -287,8 +313,48 @@ impl Application {
                 self.commit_source(source)?;
                 Ok(self.changed_result(None))
             }
+            ApplicationCommand::SetEventPosition { event_id, position } => {
+                if position.numerator() < 0 {
+                    return Err(ApplicationError::InvalidValue(
+                        "event position must be zero or positive".to_owned(),
+                    ));
+                }
+                let source = self.source_with_event_position(&event_id, position)?;
+                self.commit_source(source)?;
+                Ok(self.changed_result(None))
+            }
             ApplicationCommand::SetEventDegree { event_id, degree } => {
                 let source = self.source_with_event_degree(&event_id, degree)?;
+                self.commit_source(source)?;
+                Ok(self.changed_result(None))
+            }
+            ApplicationCommand::SetEventDuration { event_id, duration } => {
+                if duration.numerator() <= 0 {
+                    return Err(ApplicationError::InvalidValue(
+                        "event duration must be positive".to_owned(),
+                    ));
+                }
+                let source = self.source_with_event_duration(&event_id, duration)?;
+                self.commit_source(source)?;
+                Ok(self.changed_result(None))
+            }
+            ApplicationCommand::SetEventVelocity { event_id, velocity } => {
+                if UnitValue::new(velocity).is_err() {
+                    return Err(ApplicationError::InvalidValue(
+                        "event velocity must be in the exact range 0..=1".to_owned(),
+                    ));
+                }
+                let source = self.source_with_event_velocity(&event_id, velocity)?;
+                self.commit_source(source)?;
+                Ok(self.changed_result(None))
+            }
+            ApplicationCommand::SetEventPan { event_id, pan } => {
+                if UnitValue::new(pan).is_err() {
+                    return Err(ApplicationError::InvalidValue(
+                        "event pan must be in the exact range 0..=1".to_owned(),
+                    ));
+                }
+                let source = self.source_with_event_pan(&event_id, pan)?;
                 self.commit_source(source)?;
                 Ok(self.changed_result(None))
             }
@@ -361,6 +427,36 @@ impl Application {
         )
     }
 
+    fn source_with_event_position(
+        &self,
+        event_id: &str,
+        position: Rational,
+    ) -> Result<String, ApplicationError> {
+        for declaration in self.syntax.declarations() {
+            let Declaration::Track(track) = declaration else {
+                continue;
+            };
+            for statement in &track.statements {
+                if let TrackStatement::Event {
+                    name,
+                    position: literal,
+                    ..
+                } = statement
+                {
+                    let candidate = format!("event:{}.{}", track.name.text, name.text);
+                    if candidate == event_id {
+                        return replace_span(
+                            &self.source,
+                            literal.span,
+                            &rational_source(position),
+                        );
+                    }
+                }
+            }
+        }
+        Err(ApplicationError::NotEditable(event_id.to_owned()))
+    }
+
     fn source_with_event_degree(
         &self,
         event_id: &str,
@@ -373,6 +469,62 @@ impl Application {
             return Err(ApplicationError::NotEditable(event_id.to_owned()));
         };
         replace_span(&self.source, *degree_span, &degree.to_string())
+    }
+
+    fn source_with_event_duration(
+        &self,
+        event_id: &str,
+        duration: Rational,
+    ) -> Result<String, ApplicationError> {
+        let (_, _, expression) = self
+            .explicit_event(event_id)
+            .ok_or_else(|| ApplicationError::NotEditable(event_id.to_owned()))?;
+        let Expression::Note {
+            duration: literal, ..
+        } = expression
+        else {
+            return Err(ApplicationError::NotEditable(event_id.to_owned()));
+        };
+        replace_span(&self.source, literal.span, &rational_source(duration))
+    }
+
+    fn source_with_event_velocity(
+        &self,
+        event_id: &str,
+        velocity: Rational,
+    ) -> Result<String, ApplicationError> {
+        let (_, _, expression) = self
+            .explicit_event(event_id)
+            .ok_or_else(|| ApplicationError::NotEditable(event_id.to_owned()))?;
+        let Expression::Note {
+            velocity: Some(literal),
+            ..
+        } = expression
+        else {
+            return Err(ApplicationError::InvalidSource(
+                "materialized note has no explicit velocity literal".to_owned(),
+            ));
+        };
+        replace_span(&self.source, literal.span, &rational_source(velocity))
+    }
+
+    fn source_with_event_pan(
+        &self,
+        event_id: &str,
+        pan: Rational,
+    ) -> Result<String, ApplicationError> {
+        let (_, _, expression) = self
+            .explicit_event(event_id)
+            .ok_or_else(|| ApplicationError::NotEditable(event_id.to_owned()))?;
+        let Expression::Note {
+            pan: Some(literal), ..
+        } = expression
+        else {
+            return Err(ApplicationError::InvalidSource(
+                "materialized note has no explicit pan literal".to_owned(),
+            ));
+        };
+        replace_span(&self.source, literal.span, &rational_source(pan))
     }
 
     fn source_without_event(&self, event_id: &str) -> Result<String, ApplicationError> {
@@ -895,6 +1047,65 @@ mod tests {
             app.document().tracks[1].notes()[0].pitch(),
             mcore_domain::Pitch::Degree { degree: 7, .. }
         ));
+    }
+
+    #[test]
+    fn materialized_note_geometry_can_be_edited_through_one_application_api() {
+        let fixture = Fixture::new();
+        let mut app = Application::open(fixture.root()).expect("open");
+        app.execute(
+            0,
+            ApplicationCommand::MaterializeTrack {
+                track_id: "track:pulse".to_owned(),
+            },
+        )
+        .expect("materialize");
+        let event_id = app.document().tracks[1].notes()[0].id().as_str().to_owned();
+
+        app.execute(
+            1,
+            ApplicationCommand::SetEventPosition {
+                event_id: event_id.clone(),
+                position: Rational::new(1, 3).expect("position"),
+            },
+        )
+        .expect("position");
+        app.execute(
+            2,
+            ApplicationCommand::SetEventDuration {
+                event_id: event_id.clone(),
+                duration: Rational::new(3, 8).expect("duration"),
+            },
+        )
+        .expect("duration");
+        app.execute(
+            3,
+            ApplicationCommand::SetEventVelocity {
+                event_id: event_id.clone(),
+                velocity: Rational::new(3, 5).expect("velocity"),
+            },
+        )
+        .expect("velocity");
+        app.execute(
+            4,
+            ApplicationCommand::SetEventPan {
+                event_id,
+                pan: Rational::new(1, 4).expect("pan"),
+            },
+        )
+        .expect("pan");
+
+        let note = &app.document().tracks[1].notes()[0];
+        assert_eq!(note.start().value(), Rational::new(1, 3).expect("position"));
+        assert_eq!(
+            note.duration().value(),
+            Rational::new(3, 8).expect("duration")
+        );
+        assert_eq!(
+            note.velocity().get(),
+            Rational::new(3, 5).expect("velocity")
+        );
+        assert_eq!(note.pan().get(), Rational::new(1, 4).expect("pan"));
     }
 
     #[test]

@@ -1,0 +1,6 @@
+# Default MVP 3D mapping for the normative project.
+x = time
+y = degree
+z = pan
+size = velocity
+color = duration

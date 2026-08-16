@@ -9,6 +9,8 @@ flowchart TD
     A["Файлы проекта"] --> B["Парсер и компилятор"]
     B --> C["Единый музыкальный документ"]
     I["Pattern Editor"] --> J["Application API"]
+    V["Editable 3D view"] --> J
+    W["view3d.mcore"] --> V
     J --> B
     K["WAV-ассеты"] --> L["Подготовленный каталог"]
     C --> D["Планировщик"]
@@ -76,8 +78,9 @@ polling-watcher. Поэтому парсер можно использовать
 разворачивает вычисленную дорожку в новый независимый блок явных событий;
 исходный генератор при этом не переписывается.
 
-`mcore-editor` — первый клиент этого API. Локальный Pattern Editor показывает
-процедурный результат read-only, разрешает materialize и затем прямое изменение
+`mcore-editor` — первый клиент этого API. Локальные Pattern Editor и editable
+3D view показывают процедурный результат read-only, разрешают materialize и
+затем прямое изменение
 или удаление явных событий. HTTP-shell слушает только loopback; браузер не
 получает отдельную модель композиции и не пишет `.mcore` самостоятельно.
 
@@ -294,7 +297,8 @@ mcore-plugin-host -> plugin
   off-callback sampler/WAV materialization;
 - `mcore-language` — токены, CST, parser, diagnostics и compiler;
 - `mcore-project` — manifest, безопасная загрузка и last-valid watcher;
-- `mcore-editor` — локальный HTTP-shell и первый Pattern Editor;
+- `mcore-editor` — локальный HTTP-shell, Pattern Editor и editable 3D view;
+- `mcore-view3d` — project-local mapping осей/размера/цвета без копии score;
 - `mcore-scheduler` — clock map, sample schedule, tuning resolution и
   неизменяемый execution snapshot, числовые параметры и подготовленный граф;
 - `mcore-mixer` — предвыделенные шины, маршруты, automation и feedback delay;

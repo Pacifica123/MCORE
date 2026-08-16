@@ -37,7 +37,7 @@ MCORE — Music Computational Orchestration and Rhythmic Engine
 Usage:
   mcore check [PROJECT]                 Parse and validate a project folder
   mcore capture-loop [PROJECT] [OPTIONS] Capture an internal bus and loop it live
-  mcore editor [PROJECT] [OPTIONS]      Open the local graphical Pattern Editor
+  mcore editor [PROJECT] [OPTIONS]      Open the local Pattern + editable 3D editor
   mcore live [PROJECT] [OPTIONS]        Play and apply external-editor changes
   mcore play [PROJECT] [OPTIONS]        Play through PipeWire or JACK
   mcore probe [PROJECT] [OPTIONS]       Schedule and run the headless synth
@@ -1839,7 +1839,7 @@ fn print_contracts() {
     println!("project format: experimental v{EXPERIMENTAL_FORMAT_VERSION}");
     println!("musical time: exact rational values (example: {tuplet})");
     println!("pitch: tuning degree, ratio/cents offset, or exact hertz");
-    println!("editor: external text editor plus local Pattern Editor over one application API");
+    println!("editor: text, Pattern, and editable 3D views over one application API");
     println!("scheduler: exact clock mapping rounded once per sample boundary");
     println!("engine: preallocated sine and one-shot sampler voices with headless probing");
     println!("output: PipeWire-first 2/4/6-channel playback with stereo JACK fallback");
@@ -1856,6 +1856,7 @@ fn print_contracts() {
         "plugins: prepared post-master graph with isolated CLAP processes and fail-open bypass"
     );
     println!("spatial: prepared post-fader bus scene with FOA encode and explicit output decoder");
+    println!("3D view: project-local mappings edit the same materialized event IDs");
     println!("audio input: intentionally outside the product boundary");
     println!("built-in AI: intentionally absent");
 }

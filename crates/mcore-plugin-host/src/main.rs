@@ -23,7 +23,7 @@ const CLAP_PLUGIN_FACTORY_ID: &[u8] = b"clap.plugin-factory\0";
 const HOST_NAME: &[u8] = b"MCORE isolated plugin host\0";
 const HOST_VENDOR: &[u8] = b"MCORE\0";
 const HOST_URL: &[u8] = b"https://github.com/Pacifica123/MCORE\0";
-const HOST_VERSION: &[u8] = b"0.1.0\0";
+const HOST_VERSION: &[u8] = b"0.1.0-mvp\0";
 const CLAP_PROCESS_ERROR: i32 = 0;
 const CLAP_PROCESS_SLEEP: i32 = 4;
 

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MCORE Pattern Editor</title>
+  <title>MCORE Editor</title>
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
@@ -35,30 +35,81 @@
       </section>
     </aside>
     <section class="editor-pane">
-      <div class="editor-head">
-        <div>
-          <p class="eyebrow">Pattern Editor</p>
-          <h2 id="track-title">Select a track</h2>
+      <nav class="view-tabs" aria-label="Editor view">
+        <button id="tab-pattern" class="active" type="button">Pattern</button>
+        <button id="tab-3d" type="button">3D music view</button>
+      </nav>
+
+      <section id="pattern-view">
+        <div class="editor-head">
+          <div>
+            <p class="eyebrow">Pattern Editor</p>
+            <h2 id="track-title">Select a track</h2>
+          </div>
+          <button id="materialize" type="button" disabled>Materialize generated events</button>
         </div>
-        <button id="materialize" type="button" disabled>Materialize generated events</button>
-      </div>
-      <div id="ruler" class="ruler"></div>
-      <div id="pattern" class="pattern" aria-label="Pattern notes"></div>
-      <div class="legend">
-        <span><i class="swatch procedural"></i> procedural, read-only</span>
-        <span><i class="swatch editable"></i> materialized, editable</span>
-      </div>
-      <section id="inspector" class="inspector hidden">
-        <div>
-          <p class="eyebrow">Selected event</p>
-          <strong id="event-id"></strong>
-          <p id="event-origin" class="muted"></p>
+        <div id="ruler" class="ruler"></div>
+        <div id="pattern" class="pattern" aria-label="Pattern notes"></div>
+        <div class="legend">
+          <span><i class="swatch procedural"></i> procedural, read-only</span>
+          <span><i class="swatch editable"></i> materialized, editable</span>
         </div>
-        <label>Degree <input id="degree" type="number" step="1"></label>
-        <button id="apply-degree" class="primary" type="button">Apply degree</button>
-        <button id="delete-event" class="danger" type="button">Delete event</button>
+        <section id="inspector" class="inspector hidden">
+          <div>
+            <p class="eyebrow">Selected event</p>
+            <strong id="event-id"></strong>
+            <p id="event-origin" class="muted"></p>
+          </div>
+          <label>Degree <input id="degree" type="number" step="1"></label>
+          <button id="apply-degree" class="primary" type="button">Apply degree</button>
+          <button id="delete-event" class="danger" type="button">Delete event</button>
+        </section>
+        <div id="empty" class="empty hidden"></div>
       </section>
-      <div id="empty" class="empty hidden"></div>
+
+      <section id="view3d" class="hidden">
+        <div class="editor-head">
+          <div>
+            <p class="eyebrow">Editable 3D music view</p>
+            <h2>One document, another projection</h2>
+          </div>
+          <span id="view3d-save-state" class="badge">mapping: project default</span>
+        </div>
+        <div class="mapping-grid" aria-label="3D parameter mapping">
+          <label>X axis <select id="map-x"></select></label>
+          <label>Y axis <select id="map-y"></select></label>
+          <label>Z axis <select id="map-z"></select></label>
+          <label>Size <select id="map-size"></select></label>
+          <label>Color <select id="map-color"></select></label>
+        </div>
+        <div class="view3d-stage">
+          <canvas id="music-3d" aria-label="3D music projection"></canvas>
+          <div class="camera-controls">
+            <label>Yaw <input id="camera-yaw" type="range" min="-180" max="180" value="-30"></label>
+            <label>Pitch <input id="camera-pitch" type="range" min="-80" max="80" value="18"></label>
+          </div>
+        </div>
+        <div class="legend">
+          <span><i class="swatch procedural"></i> procedural point</span>
+          <span><i class="swatch editable"></i> editable materialized point</span>
+          <span>click a point to bind the inspector to the same event</span>
+        </div>
+        <section id="inspector-3d" class="inspector-3d hidden">
+          <div class="inspector-3d-title">
+            <p class="eyebrow">3D selected event</p>
+            <strong id="event-3d-id"></strong>
+            <p id="event-3d-origin" class="muted"></p>
+          </div>
+          <label>Time <input id="event-time" inputmode="decimal"></label>
+          <label>Degree <input id="event-degree-3d" type="number" step="1"></label>
+          <label>Duration <input id="event-duration" inputmode="decimal"></label>
+          <label>Velocity <input id="event-velocity" inputmode="decimal"></label>
+          <label>Pan <input id="event-pan" inputmode="decimal"></label>
+          <button id="apply-3d-event" class="primary" type="button">Apply to document</button>
+          <button id="delete-event-3d" class="danger" type="button">Delete event</button>
+        </section>
+        <div id="empty-3d" class="empty hidden"></div>
+      </section>
     </section>
   </main>
   <script src="/app.js" defer></script>

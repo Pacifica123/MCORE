@@ -4,12 +4,13 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-description = "Minimal local graphical Pattern Editor for MCORE"
+description = "Local Pattern and editable 3D graphical editor for MCORE"
 publish = false
 
 [dependencies]
 mcore-application = { path = "../mcore-application" }
 mcore-domain = { path = "../mcore-domain" }
+mcore-view3d = { path = "../mcore-view3d" }
 
 [lints]
 workspace = true

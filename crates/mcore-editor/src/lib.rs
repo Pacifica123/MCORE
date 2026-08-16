@@ -11,6 +11,9 @@ use mcore_application::{
     ArrangementTransitionView, ArrangementView, BusView, CommandResult, NoteView, TrackView,
 };
 use mcore_domain::{BusKind, Rational};
+use mcore_view3d::{
+    MusicParameter, View3dConfig, View3dError, load as load_view3d, save as save_view3d,
+};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
@@ -50,6 +53,7 @@ pub fn serve(
     mut application: Application,
     options: EditorOptions,
 ) -> Result<EditorReport, EditorError> {
+    let mut view3d = load_view3d(application.root()).map_err(EditorError::View3d)?;
     let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, options.port);
     let listener = TcpListener::bind(address).map_err(EditorError::Bind)?;
     let local = listener.local_addr().map_err(EditorError::LocalAddress)?;
@@ -69,7 +73,7 @@ pub fn serve(
             .set_write_timeout(Some(Duration::from_secs(5)))
             .map_err(EditorError::Connection)?;
         requests = requests.saturating_add(1);
-        match handle_connection(&mut stream, &mut application) {
+        match handle_connection(&mut stream, &mut application, &mut view3d) {
             Ok(keep_running) => running = keep_running,
             Err(EditorError::Protocol(message)) => {
                 let _ = write_response(
@@ -90,7 +94,11 @@ pub fn serve(
     })
 }
 
-fn handle_connection(stream: &mut TcpStream, app: &mut Application) -> Result<bool, EditorError> {
+fn handle_connection(
+    stream: &mut TcpStream,
+    app: &mut Application,
+    view3d: &mut View3dConfig,
+) -> Result<bool, EditorError> {
     let request = read_request(stream)?;
     let local = stream.local_addr().map_err(EditorError::LocalAddress)?;
     if !allowed_host(&request.host, local) {
@@ -121,6 +129,35 @@ fn handle_connection(stream: &mut TcpStream, app: &mut Application) -> Result<bo
             "application/json",
             &success_json(None, app.snapshot()),
         ),
+        ("GET", "/api/view3d") => write_response(
+            stream,
+            200,
+            "application/json",
+            &view3d_success_json(view3d),
+        ),
+        ("POST", "/api/view3d") => match view3d_mapping_from_json(&request.body) {
+            Ok((property, parameter)) => match view3d.with_mapping(&property, parameter) {
+                Ok(next) => {
+                    save_view3d(app.root(), &next).map_err(EditorError::View3d)?;
+                    *view3d = next;
+                    write_response(
+                        stream,
+                        200,
+                        "application/json",
+                        &view3d_success_json(view3d),
+                    )
+                }
+                Err(error) => write_response(
+                    stream,
+                    422,
+                    "application/json",
+                    &error_message_json(&error.to_string()),
+                ),
+            },
+            Err(error) => {
+                write_response(stream, 400, "application/json", &error_message_json(&error))
+            }
+        },
         ("POST", "/api/command") => match command_from_json(&request.body) {
             Ok((revision, command)) => match app.execute(revision, command) {
                 Ok(result) => write_response(
@@ -487,6 +524,24 @@ fn json_string(value: &str) -> String {
     result
 }
 
+fn view3d_success_json(config: &View3dConfig) -> String {
+    format!(
+        "{{\"ok\":true,\"view3d\":{{\"x\":{},\"y\":{},\"z\":{},\"size\":{},\"color\":{}}}}}",
+        json_string(config.x().as_str()),
+        json_string(config.y().as_str()),
+        json_string(config.z().as_str()),
+        json_string(config.size().as_str()),
+        json_string(config.color().as_str()),
+    )
+}
+
+fn view3d_mapping_from_json(source: &str) -> Result<(String, MusicParameter), String> {
+    let values = JsonParser::new(source).parse_object()?;
+    let property = string(&values, "property")?.to_owned();
+    let parameter = string(&values, "parameter")?.parse::<MusicParameter>()?;
+    Ok((property, parameter))
+}
+
 fn command_from_json(source: &str) -> Result<(u64, ApplicationCommand), String> {
     let values = JsonParser::new(source).parse_object()?;
     let revision = unsigned(&values, "revision")?;
@@ -496,9 +551,25 @@ fn command_from_json(source: &str) -> Result<(u64, ApplicationCommand), String> 
             bus_id: string(&values, "bus_id")?.to_owned(),
             gain: rational(&values)?,
         },
+        "set_event_position" => ApplicationCommand::SetEventPosition {
+            event_id: string(&values, "event_id")?.to_owned(),
+            position: rational(&values)?,
+        },
         "set_event_degree" => ApplicationCommand::SetEventDegree {
             event_id: string(&values, "event_id")?.to_owned(),
             degree: signed(&values, "degree")?,
+        },
+        "set_event_duration" => ApplicationCommand::SetEventDuration {
+            event_id: string(&values, "event_id")?.to_owned(),
+            duration: rational(&values)?,
+        },
+        "set_event_velocity" => ApplicationCommand::SetEventVelocity {
+            event_id: string(&values, "event_id")?.to_owned(),
+            velocity: rational(&values)?,
+        },
+        "set_event_pan" => ApplicationCommand::SetEventPan {
+            event_id: string(&values, "event_id")?.to_owned(),
+            pan: rational(&values)?,
         },
         "delete_event" => ApplicationCommand::DeleteEvent {
             event_id: string(&values, "event_id")?.to_owned(),
@@ -705,6 +776,7 @@ pub enum EditorError {
     Accept(io::Error),
     Connection(io::Error),
     Protocol(String),
+    View3d(View3dError),
 }
 
 impl fmt::Display for EditorError {
@@ -715,6 +787,7 @@ impl fmt::Display for EditorError {
             Self::Accept(error) => write!(formatter, "cannot accept editor connection: {error}"),
             Self::Connection(error) => write!(formatter, "editor connection failed: {error}"),
             Self::Protocol(message) => write!(formatter, "invalid local HTTP request: {message}"),
+            Self::View3d(error) => write!(formatter, "3D view configuration failed: {error}"),
         }
     }
 }
@@ -726,6 +799,7 @@ impl Error for EditorError {
             | Self::LocalAddress(error)
             | Self::Accept(error)
             | Self::Connection(error) => Some(error),
+            Self::View3d(error) => Some(error),
             Self::Protocol(_) => None,
         }
     }
@@ -735,9 +809,10 @@ impl Error for EditorError {
 mod tests {
     use super::{
         Application, ApplicationCommand, allowed_host, command_from_json, is_json_content_type,
-        json_string, snapshot_json,
+        json_string, snapshot_json, view3d_mapping_from_json, view3d_success_json,
     };
     use mcore_domain::Rational;
+    use mcore_view3d::{MusicParameter, View3dConfig};
     use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
     use std::path::PathBuf;
 
@@ -756,6 +831,29 @@ mod tests {
             }
         );
         assert!(command_from_json(r#"{"revision":0,"type":"set_bus_gain","bus_id":"bus:x","numerator":0.5,"denominator":1}"#).is_err());
+    }
+
+    #[test]
+    fn three_dimensional_edit_commands_keep_exact_rationals() {
+        let (_, command) = command_from_json(
+            r#"{"revision":9,"type":"set_event_position","event_id":"event:t.e","numerator":1,"denominator":3}"#,
+        )
+        .expect("position command");
+        assert_eq!(
+            command,
+            ApplicationCommand::SetEventPosition {
+                event_id: "event:t.e".to_owned(),
+                position: Rational::new(1, 3).expect("fraction"),
+            }
+        );
+
+        let (property, parameter) =
+            view3d_mapping_from_json(r#"{"property":"z","parameter":"pan"}"#).expect("mapping");
+        assert_eq!(property, "z");
+        assert_eq!(parameter, MusicParameter::Pan);
+        let json = view3d_success_json(&View3dConfig::default());
+        assert!(json.contains("\"x\":\"time\""));
+        assert!(json.contains("\"color\":\"duration\""));
     }
 
     #[test]

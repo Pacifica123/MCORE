@@ -32,9 +32,12 @@ REQUIRED_FILES = (
     "docs/sampler-and-audio-assets.md",
     "docs/scheduler-and-synth.md",
     "docs/spatial-audio-and-ambisonics.md",
+    "docs/editable-3d-music-view.md",
+    "docs/roadmap-alpha-v0.md",
     "examples/first-pulse/mcore.toml",
     "examples/first-pulse/assets/glass-hit.wav",
     "examples/first-pulse/score/main.mcore",
+    "examples/first-pulse/view3d.mcore",
     "examples/nonlinear-pulse/mcore.toml",
     "examples/nonlinear-pulse/score/main.mcore",
     "examples/nonlinear-pulse/README.md",
@@ -46,6 +49,8 @@ REQUIRED_FILES = (
     "examples/spatial-orbit/score/main.mcore",
     "crates/mcore-spatial/Cargo.toml",
     "crates/mcore-spatial/src/lib.rs",
+    "crates/mcore-view3d/Cargo.toml",
+    "crates/mcore-view3d/src/lib.rs",
     "crates/mcore-plugin/Cargo.toml",
     "crates/mcore-plugin/src/lib.rs",
     "crates/mcore-plugin-host/Cargo.toml",
@@ -57,6 +62,7 @@ REQUIRED_FILES = (
     "tools/check_arrangement_capture.py",
     "tools/check_plugin_hosting.py",
     "tools/check_spatial_audio.py",
+    "tools/check_editable_3d.py",
     "tools/generate_example_asset.py",
 )
 
@@ -132,6 +138,7 @@ def check_workspace_members() -> None:
         "crates/mcore-render",
         "crates/mcore-scheduler",
         "crates/mcore-spatial",
+        "crates/mcore-view3d",
         "crates/mcore-cli",
     ):
         if f'"{member}"' not in workspace:
@@ -193,7 +200,7 @@ def check_mixer_automation_contract() -> None:
         "master, channel, group и aux",
         "feedback-посылы",
         "automation lanes",
-        "завершил первый выбранный вертикальный срез U",
+        "MVP-roadmap завершён целиком",
     )
     missing = [fragment for fragment in required_fragments if fragment not in readme]
     if missing:
@@ -453,6 +460,7 @@ def check_spatial_audio_contract() -> None:
         "surround-5.1",
         "examples/spatial-orbit",
         "tools/check_spatial_audio.py",
+    "tools/check_editable_3d.py",
     )
     missing = [fragment for fragment in required_readme if fragment not in readme]
     if missing:
@@ -529,6 +537,83 @@ def check_spatial_audio_contract() -> None:
     if "python3 tools/check_spatial_audio.py" not in workflow:
         fail("CI does not execute the spatial-audio integration check")
 
+
+def check_editable_3d_contract() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    for fragment in (
+        "0.1.0-mvp",
+        "view3d.mcore",
+        "docs/roadmap-alpha-v0.md",
+        "tools/check_editable_3d.py",
+    ):
+        if fragment not in readme:
+            fail(f"README lacks U13/MVP contract: {fragment}")
+
+    contract = (ROOT / "docs/editable-3d-music-view.md").read_text(encoding="utf-8")
+    for fragment in (
+        "ApplicationSnapshot",
+        "x = time",
+        "materialized",
+        "position",
+        "direct",
+    ):
+        if fragment not in contract:
+            fail(f"editable-3d document lacks {fragment}")
+
+    roadmap = (ROOT / "docs/roadmap.md").read_text(encoding="utf-8")
+    if "`editable-3d-music-view` — U13" not in roadmap or "Статус: завершён." not in roadmap:
+        fail("MVP roadmap does not close U13")
+    if "| U13 | Редактируемая 3D-визуализация | нет | завершено этапом 15 |" not in roadmap:
+        fail("U13 table row is not completed")
+
+    alpha = (ROOT / "docs/roadmap-alpha-v0.md").read_text(encoding="utf-8")
+    for fragment in (
+        "A: 1011101111",
+        "B: 1111111111",
+        "J: 10101111111?",
+        "0.2.0-alpha.0",
+        "G01`–`G08",
+        "J03",
+        "J02",
+    ):
+        if fragment not in alpha:
+            fail(f"Alpha v0 roadmap lacks source-mask contract: {fragment}")
+
+    workspace = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+    if 'version = "0.1.0-mvp"' not in workspace:
+        fail("workspace version is not the MVP release marker")
+
+    editor_manifest = (ROOT / "crates/mcore-editor/Cargo.toml").read_text(encoding="utf-8")
+    if "mcore-view3d" not in editor_manifest:
+        fail("editor does not depend on mcore-view3d")
+
+    application = (ROOT / "crates/mcore-application/src/lib.rs").read_text(encoding="utf-8")
+    for fragment in (
+        "SetEventPosition",
+        "SetEventDuration",
+        "SetEventVelocity",
+        "SetEventPan",
+    ):
+        if fragment not in application:
+            fail(f"application API lacks 3D edit command {fragment}")
+
+    browser = (ROOT / "crates/mcore-editor/web/app.js").read_text(encoding="utf-8")
+    for fragment in (
+        "render3d",
+        "setViewMapping",
+        "begin3dDrag",
+        "finish3dDrag",
+        "exactRational",
+        "set_event_position",
+    ):
+        if fragment not in browser:
+            fail(f"browser 3D view lacks {fragment}")
+
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    if "python3 tools/check_editable_3d.py" not in workflow:
+        fail("CI does not execute the editable-3d integration check")
+
+
 def main() -> None:
     check_required_files()
     check_text_files()
@@ -540,6 +625,7 @@ def main() -> None:
     check_arrangement_capture_contract()
     check_plugin_hosting_contract()
     check_spatial_audio_contract()
+    check_editable_3d_contract()
     check_realtime_output_contract()
     check_hot_reload_contract()
     check_mixer_automation_contract()

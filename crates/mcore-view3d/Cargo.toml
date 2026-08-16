@@ -1,0 +1,11 @@
+[package]
+name = "mcore-view3d"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Project-local mapping for MCORE editable 3D music views"
+publish = false
+
+[lints]
+workspace = true

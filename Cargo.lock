@@ -76,7 +76,7 @@ checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
 
 [[package]]
 name = "mcore-application"
-version = "0.1.0"
+version = "0.1.0-mvp"
 dependencies = [
  "mcore-domain",
  "mcore-language",
@@ -85,14 +85,14 @@ dependencies = [
 
 [[package]]
 name = "mcore-assets"
-version = "0.1.0"
+version = "0.1.0-mvp"
 dependencies = [
  "mcore-domain",
 ]
 
 [[package]]
 name = "mcore-audio"
-version = "0.1.0"
+version = "0.1.0-mvp"
 dependencies = [
  "jack",
  "mcore-capture",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "mcore-capture"
-version = "0.1.0"
+version = "0.1.0-mvp"
 dependencies = [
  "mcore-assets",
  "mcore-domain",
@@ -113,7 +113,7 @@ dependencies = [
 
 [[package]]
 name = "mcore-cli"
-version = "0.1.0"
+version = "0.1.0-mvp"
 dependencies = [
  "mcore-application",
  "mcore-assets",
@@ -131,19 +131,20 @@ dependencies = [
 
 [[package]]
 name = "mcore-domain"
-version = "0.1.0"
+version = "0.1.0-mvp"
 
 [[package]]
 name = "mcore-editor"
-version = "0.1.0"
+version = "0.1.0-mvp"
 dependencies = [
  "mcore-application",
  "mcore-domain",
+ "mcore-view3d",
 ]
 
 [[package]]
 name = "mcore-engine"
-version = "0.1.0"
+version = "0.1.0-mvp"
 dependencies = [
  "mcore-capture",
  "mcore-domain",
@@ -155,14 +156,14 @@ dependencies = [
 
 [[package]]
 name = "mcore-language"
-version = "0.1.0"
+version = "0.1.0-mvp"
 dependencies = [
  "mcore-domain",
 ]
 
 [[package]]
 name = "mcore-live"
-version = "0.1.0"
+version = "0.1.0-mvp"
 dependencies = [
  "mcore-assets",
  "mcore-audio",
@@ -176,7 +177,7 @@ dependencies = [
 
 [[package]]
 name = "mcore-mixer"
-version = "0.1.0"
+version = "0.1.0-mvp"
 dependencies = [
  "mcore-domain",
  "mcore-scheduler",
@@ -184,14 +185,14 @@ dependencies = [
 
 [[package]]
 name = "mcore-plugin"
-version = "0.1.0"
+version = "0.1.0-mvp"
 dependencies = [
  "rtrb",
 ]
 
 [[package]]
 name = "mcore-plugin-host"
-version = "0.1.0"
+version = "0.1.0-mvp"
 dependencies = [
  "libloading",
  "mcore-plugin",
@@ -199,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "mcore-project"
-version = "0.1.0"
+version = "0.1.0-mvp"
 dependencies = [
  "mcore-domain",
  "mcore-language",
@@ -207,11 +208,11 @@ dependencies = [
 
 [[package]]
 name = "mcore-reference-clap"
-version = "0.1.0"
+version = "0.1.0-mvp"
 
 [[package]]
 name = "mcore-render"
-version = "0.1.0"
+version = "0.1.0-mvp"
 dependencies = [
  "mcore-domain",
  "mcore-engine",
@@ -220,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "mcore-scheduler"
-version = "0.1.0"
+version = "0.1.0-mvp"
 dependencies = [
  "mcore-assets",
  "mcore-domain",
@@ -230,10 +231,14 @@ dependencies = [
 
 [[package]]
 name = "mcore-spatial"
-version = "0.1.0"
+version = "0.1.0-mvp"
 dependencies = [
  "mcore-domain",
 ]
+
+[[package]]
+name = "mcore-view3d"
+version = "0.1.0-mvp"
 
 [[package]]
 name = "pkg-config"

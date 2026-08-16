@@ -11,13 +11,14 @@ MCORE не строится как копия FL Studio. Основа проек
 
 ## Текущее состояние
 
-Репозиторий завершил первый выбранный вертикальный срез U, U02, зависимый срез
-U10 → U08 → U14, а теперь U11 → U15: конечный нелинейный arrangement graph и
-post-fader захват внутренней шины в немедленный RAM-loop.
+MVP-roadmap завершён целиком: U01–U16 закрыты на уровне зафиксированных
+критериев, включая финальный U13 `editable-3d-music-view`. Текущая версия
+workspace — `0.1.0-mvp`. Следующая граница — `0.2.0-alpha.0`; план находится
+в `docs/roadmap-alpha-v0.md`.
 
 Уже есть:
 
-- Cargo workspace из восемнадцати изолированных слоёв;
+- Cargo workspace из девятнадцати изолированных слоёв;
 - точные сокращённые дроби для времени, темпа и интервалов;
 - независимые музыкальные часы и связи между ними;
 - высота как ступень строя, отношение/центы или частота, а не MIDI `0..127`;
@@ -105,12 +106,19 @@ post-fader захват внутренней шины в немедленный 
 - явные stereo, binaural, `ambisonic-foa` и `surround-5.1` decoders;
 - interleaved 2/4/6-channel PipeWire и offline WAV через один engine path;
 - точный stereo passthrough для проектов без spatial manifest;
-- нормативный `examples/spatial-orbit` и сквозная U16-проверка.
+- нормативный `examples/spatial-orbit` и сквозная U16-проверка;
+- project-local `view3d.mcore` с назначением time/degree/duration/velocity/pan
+  на X/Y/Z/size/color;
+- перспективный Canvas 3D-view без отдельной копии score;
+- выбор точки по тому же event ID, прямое X/Y-перемещение и точное изменение
+  position/degree/duration/velocity/pan через `mcore-application`.
 
 U11 и U15 завершены последовательно в одном срезе. U12 добавил prepared
 plugin graph, изолированный CLAP host-process и fail-open bypass. U16 добавил
 project-level spatial scene, FOA AmbiX encode и явный stereo, binaural, FOA
-либо 5.1 decoder. LV2/VST3 остаются расширением готовой U12 boundary.
+либо 5.1 decoder. U13 закрыл первый MVP редактируемой 3D-проекцией. LV2
+остаётся ближайшим расширением U12 boundary в Alpha v0; VST3 не входит в
+Alpha v0, поскольку исходная маска J02 была `0`.
 
 ## Быстрая проверка
 
@@ -125,6 +133,7 @@ python3 tools/check_application_workflow.py
 python3 tools/check_arrangement_capture.py
 python3 tools/check_plugin_hosting.py
 python3 tools/check_spatial_audio.py
+python3 tools/check_editable_3d.py
 cargo run -p mcore-cli -- contracts
 cargo run -p mcore-cli -- check examples/first-pulse
 cargo run -p mcore-cli -- probe examples/first-pulse

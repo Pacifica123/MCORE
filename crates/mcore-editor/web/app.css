@@ -66,3 +66,20 @@ h2 { font-size: 15px; }
   .sidebar { border-right: 0; border-bottom: 1px solid var(--line); }
   .inspector { grid-template-columns: 1fr 120px; }
 }
+.view-tabs { display: flex; gap: 7px; margin-bottom: 16px; }
+.view-tabs button.active { border-color: var(--accent); background: #2c2235; }
+.mapping-grid { display: grid; grid-template-columns: repeat(5, minmax(110px, 1fr)); gap: 8px; margin-bottom: 10px; }
+.mapping-grid label, .inspector-3d label, .camera-controls label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
+.mapping-grid select, .inspector-3d input { width: 100%; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); border-radius: 5px; padding: 7px; }
+.view3d-stage { position: relative; height: 520px; border: 1px solid var(--line); background: radial-gradient(circle at 50% 45%, #202531 0, #15181f 58%, #101216 100%); overflow: hidden; }
+#music-3d { width: 100%; height: 100%; display: block; cursor: crosshair; }
+.camera-controls { position: absolute; top: 10px; right: 10px; width: 170px; display: grid; gap: 7px; padding: 9px; border: 1px solid var(--line); border-radius: 7px; background: rgba(17, 19, 24, .86); }
+.camera-controls input { width: 100%; accent-color: var(--accent); }
+.inspector-3d { display: grid; grid-template-columns: minmax(230px, 1.3fr) repeat(5, minmax(90px, .7fr)) auto auto; gap: 9px; align-items: end; border: 1px solid var(--line); background: var(--panel); padding: 12px; border-radius: 8px; }
+.inspector-3d-title { min-width: 0; }
+.inspector-3d-title strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 1100px) {
+  .mapping-grid { grid-template-columns: repeat(3, 1fr); }
+  .inspector-3d { grid-template-columns: repeat(3, minmax(110px, 1fr)); }
+  .inspector-3d-title { grid-column: 1 / -1; }
+}
