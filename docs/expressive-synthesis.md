@@ -47,3 +47,12 @@ The scheduler computes predecessor/successor indices after arrangement expansion
 ```mcore
 instrument lead = builtin.synth(legato: 1, glide_ms: 70, attack_ms: 35, release_ms: 90)
 ```
+
+## P3 — bus reverb
+
+All bus types accept `reverb_mix` (0–100, default 0), `reverb_decay_ms` (100–12000, default 1800), `reverb_damping` (0–100, default 45), `reverb_diffusion` (0–100, default 70). Two stereo input allpasses feed a four-line feedback delay network with orthogonal mixing and frequency-dependent absorption. Decay sets approximate low-frequency RT60. Wet/dry mix is pre-fader; an aux with `reverb_mix: 100` is appropriate for shared room sends. Capture, sends and spatial decoding receive the processed bus. Delay cells share the existing bounded mixer memory budget; reset uses generation tags. No allocations in the sample loop. Use `--tail-frames` for offline reverb tails. This is an algorithmic room, not a convolution IR or geometric room model.
+
+```mcore
+bus room = aux(output: master, gain: 1/3, pan: 0, reverb_mix: 100, reverb_decay_ms: 2600, reverb_damping: 55, reverb_diffusion: 80)
+send hall = dry -> room(gain: 1/2)
+```

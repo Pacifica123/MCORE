@@ -24,7 +24,8 @@ use mcore_spatial::{PreparedSpatialScene, SpatialPrepareError, SpatialScene};
 pub use mixer::{
     MAX_AUTOMATION_LANES, MAX_DELAY_FRAMES, MAX_MIXER_BUSES, MAX_MIXER_PARAMETERS,
     MAX_MIXER_ROUTES, MixerSnapshot, ParameterIndex, PreparedAutomationLane,
-    PreparedAutomationPoint, PreparedBus, PreparedParameter, PreparedRoute, PreparedRouteKind,
+    PreparedAutomationPoint, PreparedBus, PreparedParameter, PreparedReverb, PreparedRoute,
+    PreparedRouteKind,
 };
 pub use pitch::PitchResolutionError;
 use pitch::resolve_pitch;
@@ -444,7 +445,7 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
 
     let clocks = ClockTable::new(&document.clocks, sample_rate)?;
     let clock_boundaries = clocks.boundary_grids(&document.clocks)?;
-    let mixer = mixer::prepare_mixer(document, &clocks, block_frames)?;
+    let mixer = mixer::prepare_mixer(document, &clocks, block_frames, sample_rate.get())?;
     let spatial = PreparedSpatialScene::prepare(spatial_scene, mixer.master_bus(), |bus| {
         mixer.bus_index(bus)
     })

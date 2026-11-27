@@ -125,6 +125,7 @@ pub struct BusDeclaration {
     pub output: Option<Name>,
     pub gain: Option<RationalLiteral>,
     pub pan: Option<RationalLiteral>,
+    pub reverb: mcore_domain::Reverb,
     pub span: TextSpan,
 }
 

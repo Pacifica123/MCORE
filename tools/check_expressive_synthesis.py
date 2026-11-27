@@ -89,6 +89,20 @@ def p2(project):
     render(project, "glide_ms: 2001", valid=False)
 
 
+def p3(project):
+    pulse = TRACK.replace("duration: 2", "duration: 1/4")
+    params = "harmonics: 1, attack_ms: 1, release_ms: 2"
+    dry = render(project, params, track=pulse, tail=96000)
+    room = BASE.replace("pan: 0)", "pan: 0, reverb_mix: 65, reverb_decay_ms: 1100, reverb_damping: 55, reverb_diffusion: 80)")
+    wet = render(project, params, track=pulse, base=room, tail=96000)
+    assert rms(dry[9000:20000]) == 0
+    assert rms(wet[9000:20000]) > 5
+    assert rms(wet[60000:90000]) < rms(wet[9000:20000]) * 0.3
+    assert wet == render(project, params, track=pulse, base=room, tail=96000, block=64)
+    render(project, params, base=room.replace("1100", "0"), valid=False)
+    render(project, params, base=room.replace("65", "101"), valid=False)
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         project = Path(tmp)
@@ -97,6 +111,7 @@ def main():
         p0(project)
         p1(project)
         p2(project)
+        p3(project)
     print("PASS: expressive synthesis regressions")
 
 

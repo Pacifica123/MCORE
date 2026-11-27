@@ -56,6 +56,16 @@ impl PreparedParameter {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct PreparedReverb {
+    pub offsets: [usize; 6],
+    pub lengths: [usize; 6],
+    pub feedback: [f32; 4],
+    pub lowpass: f32,
+    pub diffusion: f32,
+    pub mix: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct PreparedBus {
     id: BusId,
     kind: BusKind,
@@ -63,6 +73,7 @@ pub struct PreparedBus {
     pan_parameter: ParameterIndex,
     first_route: usize,
     route_count: usize,
+    reverb: Option<PreparedReverb>,
 }
 
 impl PreparedBus {
@@ -80,6 +91,10 @@ impl PreparedBus {
 
     pub const fn pan_parameter(&self) -> ParameterIndex {
         self.pan_parameter
+    }
+
+    pub fn reverb(&self) -> Option<&PreparedReverb> {
+        self.reverb.as_ref()
     }
 
     pub fn route_range(&self) -> std::ops::Range<usize> {
@@ -240,6 +255,7 @@ pub(crate) fn prepare_mixer(
     document: &ProjectDocument,
     clocks: &ClockTable,
     block_frames: usize,
+    sample_rate: u32,
 ) -> Result<MixerSnapshot, ScheduleError> {
     if block_frames == 0 {
         return Err(ScheduleError::ZeroBlockSize);
@@ -368,6 +384,15 @@ pub(crate) fn prepare_mixer(
         while route_cursor < routes.len() && routes[route_cursor].source_bus == index {
             route_cursor += 1;
         }
+        let reverb = if bus.reverb().mix > 0 {
+            Some(prepare_reverb(
+                bus.reverb(),
+                sample_rate,
+                &mut total_delay_frames,
+            )?)
+        } else {
+            None
+        };
         prepared_buses.push(PreparedBus {
             id: bus.id().clone(),
             kind: bus.kind(),
@@ -375,6 +400,7 @@ pub(crate) fn prepare_mixer(
             pan_parameter: parameter_index(index * 2 + 1)?,
             first_route,
             route_count: route_cursor - first_route,
+            reverb,
         });
     }
 
@@ -439,6 +465,47 @@ pub(crate) fn prepare_mixer(
         processing_order,
         master_bus,
         total_delay_frames,
+    })
+}
+
+fn prepare_reverb(
+    config: mcore_domain::Reverb,
+    rate: u32,
+    total: &mut usize,
+) -> Result<PreparedReverb, ScheduleError> {
+    // Two stereo input allpasses, then four mutually mixed feedback delays.
+    let mut offsets = [0; 6];
+    let mut lengths = [0; 6];
+    let mut feedback = [0.0; 4];
+    for (i, ms) in [5u64, 11, 29, 37, 43, 53].into_iter().enumerate() {
+        let length = usize::try_from((u64::from(rate) * ms / 1000).max(1))
+            .map_err(|_| ScheduleError::DelaySizeOverflow)?;
+        offsets[i] = *total;
+        lengths[i] = length;
+        *total = total
+            .checked_add(length)
+            .ok_or(ScheduleError::DelaySizeOverflow)?;
+        if *total > MAX_DELAY_FRAMES {
+            return Err(ScheduleError::MixerLimit {
+                resource: "delays and reverb frames",
+                actual: *total,
+                maximum: MAX_DELAY_FRAMES,
+            });
+        }
+        if i >= 2 {
+            feedback[i - 2] =
+                10f32.powf(-3000.0 * length as f32 / (rate as f32 * config.decay_ms as f32));
+        }
+    }
+    let cutoff = (12000.0f32 * (500.0f32 / 12000.0).powf(f32::from(config.damping) / 100.0))
+        .min(rate as f32 * 0.45);
+    Ok(PreparedReverb {
+        offsets,
+        lengths,
+        feedback,
+        lowpass: 1.0 - (-std::f32::consts::TAU * cutoff / rate as f32).exp(),
+        diffusion: f32::from(config.diffusion) * 0.007,
+        mix: f32::from(config.mix) / 100.0,
     })
 }
 

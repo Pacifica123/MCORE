@@ -422,6 +422,8 @@ impl Parser<'_> {
         let mut output = None;
         let mut gain = None;
         let mut pan = None;
+        let mut reverb = mcore_domain::Reverb::default();
+        let mut reverb_seen = std::collections::HashSet::new();
         while !self.at(SyntaxTokenKind::RightParenthesis) && !self.at(SyntaxTokenKind::EndOfFile) {
             let field = self.expect_name("expected bus field name")?;
             self.expect(SyntaxTokenKind::Colon, "expected ':' after bus field")?;
@@ -438,11 +440,30 @@ impl Parser<'_> {
                     let value = self.parse_rational()?;
                     self.set_literal_field(&mut pan, field.span, value, "pan");
                 }
+                "reverb_mix" | "reverb_decay_ms" | "reverb_damping" | "reverb_diffusion" => {
+                    if !reverb_seen.insert(field.text.clone()) {
+                        self.error(field.span, "MCL102", "duplicate reverb parameter");
+                    }
+                    let (value, span) = self.parse_signed_integer()?;
+                    match field.text.as_str() {
+                        "reverb_mix" if (0..=100).contains(&value) => reverb.mix = value as u8,
+                        "reverb_decay_ms" if (100..=12000).contains(&value) => {
+                            reverb.decay_ms = value as u32
+                        }
+                        "reverb_damping" if (0..=100).contains(&value) => {
+                            reverb.damping = value as u8
+                        }
+                        "reverb_diffusion" if (0..=100).contains(&value) => {
+                            reverb.diffusion = value as u8
+                        }
+                        _ => self.error(span, "MCL103", "reverb parameter outside allowed range"),
+                    }
+                }
                 unknown => {
                     self.error(
                         field.span,
                         "MCL103",
-                        format!("unknown bus field {unknown:?}; expected output, gain, or pan"),
+                        format!("unknown bus field {unknown:?}; expected output, gain, pan, or reverb parameter"),
                     );
                     self.recover_until(&[
                         SyntaxTokenKind::Comma,
@@ -473,6 +494,7 @@ impl Parser<'_> {
             output,
             gain,
             pan,
+            reverb,
             span: start.cover(end),
         })
     }

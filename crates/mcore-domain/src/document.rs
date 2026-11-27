@@ -307,6 +307,34 @@ pub enum BusKind {
     Aux,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Reverb {
+    pub mix: u8,
+    pub decay_ms: u32,
+    pub damping: u8,
+    pub diffusion: u8,
+}
+
+impl Default for Reverb {
+    fn default() -> Self {
+        Self {
+            mix: 0,
+            decay_ms: 1800,
+            damping: 45,
+            diffusion: 70,
+        }
+    }
+}
+
+impl Reverb {
+    pub fn is_valid(self) -> bool {
+        self.mix <= 100
+            && (100..=12000).contains(&self.decay_ms)
+            && self.damping <= 100
+            && self.diffusion <= 100
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Bus {
     id: BusId,
@@ -314,6 +342,7 @@ pub struct Bus {
     output: Option<BusId>,
     gain: UnitValue,
     pan: BipolarValue,
+    reverb: Reverb,
 }
 
 impl Bus {
@@ -349,7 +378,22 @@ impl Bus {
             output,
             gain,
             pan,
+            reverb: Reverb {
+                mix: 0,
+                decay_ms: 1800,
+                damping: 45,
+                diffusion: 70,
+            },
         }
+    }
+
+    pub const fn with_reverb(mut self, reverb: Reverb) -> Self {
+        self.reverb = reverb;
+        self
+    }
+
+    pub const fn reverb(&self) -> Reverb {
+        self.reverb
     }
 
     pub fn id(&self) -> &BusId {
@@ -855,6 +899,14 @@ impl ProjectDocument {
             }
         }
 
+        for bus in &self.buses {
+            if !bus.reverb().is_valid() {
+                return Err(DocumentError::InvalidReverb {
+                    bus_id: bus.id().as_str().to_owned(),
+                });
+            }
+        }
+
         for clock in &self.clocks {
             if let Some(relation) = clock.relation() {
                 if !clocks.contains_key(relation.parent().as_str()) {
@@ -1353,6 +1405,9 @@ pub enum DocumentError {
     InvalidTimbre {
         instrument_id: String,
     },
+    InvalidReverb {
+        bus_id: String,
+    },
     InvalidInstrumentAsset {
         instrument_id: String,
     },
@@ -1458,6 +1513,9 @@ impl fmt::Display for DocumentError {
             ),
             Self::InvalidAudioAssetPath { asset_id } => {
                 write!(formatter, "audio asset {asset_id:?} has an empty path")
+            }
+            Self::InvalidReverb { bus_id } => {
+                write!(formatter, "invalid reverb parameters for {bus_id}")
             }
             Self::InvalidTimbre { instrument_id } => {
                 write!(formatter, "invalid synth parameters for {instrument_id}")

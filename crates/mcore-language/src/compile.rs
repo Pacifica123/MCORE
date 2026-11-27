@@ -577,7 +577,8 @@ impl Compiler<'_> {
                 }
                 None => BipolarValue::new(Rational::ZERO).expect("constant center pan"),
             };
-            buses.push(Bus::with_mixer(id, kind, output, gain, pan));
+            buses
+                .push(Bus::with_mixer(id, kind, output, gain, pan).with_reverb(declaration.reverb));
         }
 
         let master_count = buses

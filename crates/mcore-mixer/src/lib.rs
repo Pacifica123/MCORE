@@ -61,6 +61,8 @@ pub struct MixerRuntime {
     route_cursors: Vec<usize>,
     delay_cells: Vec<DelayCell>,
     delay_generation: u64,
+    reverb_cursors: Vec<[usize; 6]>,
+    reverb_filters: Vec<[f32; 4]>,
 }
 
 impl MixerRuntime {
@@ -74,6 +76,8 @@ impl MixerRuntime {
             route_cursors: vec![0; MAX_MIXER_ROUTES],
             delay_cells: vec![DelayCell::default(); MAX_DELAY_FRAMES],
             delay_generation: 1,
+            reverb_cursors: vec![[0; 6]; MAX_MIXER_BUSES],
+            reverb_filters: vec![[0.0; 4]; MAX_MIXER_BUSES],
         };
         runtime.reset(snapshot);
         Ok(runtime)
@@ -86,6 +90,8 @@ impl MixerRuntime {
         self.lane_cursors[..snapshot.automation().len()].fill(0);
         self.route_cursors[..snapshot.routes().len()].fill(0);
         self.delay_generation = self.delay_generation.wrapping_add(1).max(1);
+        self.reverb_cursors.fill([0; 6]);
+        self.reverb_filters.fill([0.0; 4]);
     }
 
     pub fn begin_frame(&mut self, snapshot: &MixerSnapshot, frame: i64) {
@@ -130,6 +136,64 @@ impl MixerRuntime {
         self.post_fader_bus_frames[bus_index]
     }
 
+    fn reverb_frame(
+        &mut self,
+        bus: usize,
+        config: &mcore_scheduler::PreparedReverb,
+        dry: StereoFrame,
+    ) -> StereoFrame {
+        let cursors = &mut self.reverb_cursors[bus];
+        let filters = &mut self.reverb_filters[bus];
+        let mut taps = [StereoFrame::ZERO; 6];
+        for i in 0..6 {
+            let cell = self.delay_cells[config.offsets[i] + cursors[i]];
+            if cell.generation == self.delay_generation {
+                taps[i] = cell.frame;
+            }
+        }
+        let mut input = dry;
+        let mut writes = [StereoFrame::ZERO; 6];
+        for i in 0..2 {
+            // A(z) = (-g + z^-N)/(1 - g*z^-N).
+            let g = config.diffusion;
+            let mut out = taps[i];
+            out.add(input.scaled(-g));
+            writes[i] = input;
+            writes[i].add(out.scaled(g));
+            input = if g == 0.0 { input } else { out };
+        }
+        for i in 0..4 {
+            filters[i] += config.lowpass * (taps[i + 2].left - filters[i]);
+        }
+        let [a, b, c, d] = *filters;
+        // Orthogonal Hadamard feedback; per-line decay gains are < 1.
+        let feedback = [
+            (a + b + c + d) * 0.5,
+            (a - b + c - d) * 0.5,
+            (a + b - c - d) * 0.5,
+            (a - b - c + d) * 0.5,
+        ];
+        let inject = [input.left, input.right, -input.left, -input.right];
+        for i in 0..4 {
+            writes[i + 2].left = inject[i] * 0.5 + feedback[i] * config.feedback[i];
+        }
+        for i in 0..6 {
+            let index = config.offsets[i] + cursors[i];
+            self.delay_cells[index] = DelayCell {
+                frame: writes[i],
+                generation: self.delay_generation,
+            };
+            cursors[i] = (cursors[i] + 1) % config.lengths[i];
+        }
+        let wet = StereoFrame {
+            left: (taps[2].left + taps[3].left - taps[4].left - taps[5].left) * 0.5,
+            right: (taps[2].left - taps[3].left + taps[4].left - taps[5].left) * 0.5,
+        };
+        let mut result = dry.scaled(1.0 - config.mix);
+        result.add(wet.scaled(config.mix));
+        result
+    }
+
     pub fn finish_frame(&mut self, snapshot: &MixerSnapshot) -> (StereoFrame, MixerFrameReport) {
         let (output, _, report) = self.finish_frame_with_tap(snapshot, None);
         (output, report)
@@ -150,9 +214,13 @@ impl MixerRuntime {
             let pan = self.parameter_values[bus.pan_parameter().as_usize()];
             let left_balance = if pan > 0.0 { 1.0 - pan } else { 1.0 };
             let right_balance = if pan < 0.0 { 1.0 + pan } else { 1.0 };
+            let mut input = self.bus_frames[*bus_index];
+            if let Some(reverb) = bus.reverb() {
+                input = self.reverb_frame(*bus_index, reverb, input);
+            }
             let processed = StereoFrame {
-                left: self.bus_frames[*bus_index].left * gain * left_balance,
-                right: self.bus_frames[*bus_index].right * gain * right_balance,
+                left: input.left * gain * left_balance,
+                right: input.right * gain * right_balance,
             };
             self.post_fader_bus_frames[*bus_index] = processed;
 
