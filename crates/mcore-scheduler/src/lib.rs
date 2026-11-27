@@ -71,6 +71,14 @@ impl fmt::Display for SampleRateError {
 
 impl Error for SampleRateError {}
 
+/// A performer holds the excitation gate over this half-open interval.
+/// The score interval remains unchanged; the DSP may outlive the gate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PerformanceGate {
+    pub on_frame: i64,
+    pub off_frame: i64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScheduledNote {
     event_id: EventId,
@@ -88,7 +96,7 @@ pub struct ScheduledNote {
     left_gain: f32,
     right_gain: f32,
     arrangement_visit: Option<usize>,
-    articulation: mcore_domain::Articulation,
+    performance: mcore_domain::PerformanceGesture,
     legato_from: Option<usize>,
     legato_to: Option<usize>,
 }
@@ -130,6 +138,21 @@ impl ScheduledNote {
         self.end_frame
     }
 
+    pub fn performance_gate(&self) -> PerformanceGate {
+        let off_frame = if self.articulation() == mcore_domain::Articulation::Staccato {
+            let frames = self.end_frame - self.start_frame;
+            self.start_frame
+                .saturating_add((frames as f64 * 0.55).ceil().max(1.0) as i64)
+                .min(self.end_frame)
+        } else {
+            self.end_frame
+        };
+        PerformanceGate {
+            on_frame: self.start_frame,
+            off_frame,
+        }
+    }
+
     pub const fn frequency_hz(&self) -> f64 {
         self.frequency_hz
     }
@@ -147,7 +170,11 @@ impl ScheduledNote {
     }
 
     pub const fn articulation(&self) -> mcore_domain::Articulation {
-        self.articulation
+        self.performance.articulation
+    }
+
+    pub const fn performance(&self) -> mcore_domain::PerformanceGesture {
+        self.performance
     }
 
     pub const fn legato_from(&self) -> Option<usize> {
@@ -558,7 +585,7 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
                 left_gain,
                 right_gain,
                 arrangement_visit: None,
-                articulation: note.articulation(),
+                performance: note.performance(),
                 legato_from: None,
                 legato_to: None,
             });
@@ -617,10 +644,10 @@ fn prepare_legato(notes: &mut [ScheduledNote]) {
         for (position, pair) in indices.windows(2).enumerate() {
             let (a, b) = (pair[0], pair[1]);
             let legato = matches!(notes[b].instrument_kind, InstrumentKind::Synth(t) if t.legato)
-                || notes[b].articulation == mcore_domain::Articulation::Legato;
+                || notes[b].articulation() == mcore_domain::Articulation::Legato;
             if legato
-                && notes[a].articulation != mcore_domain::Articulation::Staccato
-                && notes[b].articulation != mcore_domain::Articulation::Staccato
+                && notes[a].articulation() != mcore_domain::Articulation::Staccato
+                && notes[b].articulation() != mcore_domain::Articulation::Staccato
                 && isolated[position]
                 && isolated[position + 1]
                 && notes[a].end_frame == notes[b].start_frame

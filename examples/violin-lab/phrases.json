@@ -1,0 +1,73 @@
+{
+  "tempo_bpm": 100,
+  "tuning": "D minor pentatonic / 12-EDO",
+  "note_count": 78,
+  "phrases": [
+    {
+      "name": "01 Sustain",
+      "start_beats": 0,
+      "duration_beats": 4,
+      "description": "D4: isolated bow attack, onset of vibrato, sustained sound and release."
+    },
+    {
+      "name": "02 Detache",
+      "start_beats": 5,
+      "duration_beats": 4,
+      "description": "Ascending/descending scale with separated bow strokes."
+    },
+    {
+      "name": "03 Legato",
+      "start_beats": 10,
+      "duration_beats": 4,
+      "description": "Same scale, continuous voice and smoothly varying pressure."
+    },
+    {
+      "name": "04 Staccato",
+      "start_beats": 15,
+      "duration_beats": 4,
+      "description": "Short separated strokes, tail of each note."
+    },
+    {
+      "name": "05 Portamento",
+      "start_beats": 20,
+      "duration_beats": 4,
+      "description": "Longer slurred intervals; glide is limited to 28 ms."
+    },
+    {
+      "name": "06 Messa-di-voce approximation",
+      "start_beats": 25,
+      "duration_beats": 4,
+      "description": "Same-pitch two linked half notes, rising/falling excitation without retrigger."
+    },
+    {
+      "name": "07 Accents",
+      "start_beats": 30,
+      "duration_beats": 4,
+      "description": "Repeated pitch and accented subdivisions."
+    },
+    {
+      "name": "08 Register leaps",
+      "start_beats": 35,
+      "duration_beats": 4,
+      "description": "Rapid crossings across pitch registers; not a literal string-selection model."
+    },
+    {
+      "name": "09 Tremolo approximation",
+      "start_beats": 40,
+      "duration_beats": 4,
+      "description": "Sixteen short strokes; not a model of alternating bow direction."
+    },
+    {
+      "name": "10 Double stops",
+      "start_beats": 45,
+      "duration_beats": 4,
+      "description": "Overlapping D/A and F/C; independent voice slots, no string coupling."
+    },
+    {
+      "name": "11 Cantabile",
+      "start_beats": 50,
+      "duration_beats": 8,
+      "description": "Eight-beat melodic phrase integrating the preceding gestures."
+    }
+  ]
+}

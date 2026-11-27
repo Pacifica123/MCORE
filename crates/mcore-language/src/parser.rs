@@ -291,6 +291,9 @@ impl Parser<'_> {
                 "human_velocity_pct" if n <= 100 => t.human_velocity_pct = n as u8,
                 "phase_spread" if n <= 100 => t.phase_spread = n as u8,
                 "human_seed" => t.human_seed = n,
+                "physical_voice" if n <= 1 => t.physical_voice = n == 1,
+                "control_ms" if (1..=200).contains(&n) => t.control_ms = n,
+                "body_drive" if n <= 100 => t.body_drive = n as u8,
                 "legato" if n <= 1 => t.legato = n == 1,
                 "glide_ms" if n <= 2000 => t.glide_ms = n,
                 "harmonic_mix" if n <= 100 => t.harmonic_mix = n as u8,
@@ -1264,6 +1267,8 @@ impl Parser<'_> {
         let mut velocity = None;
         let mut pan = None;
         let mut articulation = None;
+        let mut pressure_start = None;
+        let mut pressure_end = None;
 
         if self.at(SyntaxTokenKind::Comma) {
             self.bump();
@@ -1295,6 +1300,28 @@ impl Parser<'_> {
                 }
                 continue;
             }
+            if matches!(field.text.as_str(), "pressure_start" | "pressure_end") {
+                let (n, span) = self.parse_signed_integer()?;
+                if !(0..=100).contains(&n) {
+                    self.error(span, "MCL103", "pressure must be in 0..=100");
+                } else {
+                    let slot = if field.text == "pressure_start" {
+                        &mut pressure_start
+                    } else {
+                        &mut pressure_end
+                    };
+                    if slot.replace(n as u8).is_some() {
+                        self.error(field.span, "MCL102", "duplicate pressure field");
+                    }
+                }
+                if self.at(SyntaxTokenKind::Comma) {
+                    self.bump();
+                } else if !self.at(SyntaxTokenKind::RightParenthesis) {
+                    self.error_current("MCL100", "expected ',' between note fields");
+                    break;
+                }
+                continue;
+            }
             let value = self.parse_rational()?;
             match field.text.as_str() {
                 "duration" => self.set_literal_field(&mut duration, field.span, value, "duration"),
@@ -1303,7 +1330,7 @@ impl Parser<'_> {
                 unknown => self.error(
                     field.span,
                     "MCL103",
-                    format!("unknown note field {unknown:?}; expected duration, velocity, pan, or articulation"),
+                    format!("unknown note field {unknown:?}; expected duration, velocity, pan, articulation, pressure_start, or pressure_end"),
                 ),
             }
             if self.at(SyntaxTokenKind::Comma) {
@@ -1333,7 +1360,11 @@ impl Parser<'_> {
             duration,
             velocity,
             pan,
-            articulation: articulation.unwrap_or_default(),
+            performance: mcore_domain::PerformanceGesture {
+                articulation: articulation.unwrap_or_default(),
+                pressure_start: pressure_start.unwrap_or(100),
+                pressure_end: pressure_end.or(pressure_start).unwrap_or(100),
+            },
             span: start.cover(closing.span),
         })
     }

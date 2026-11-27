@@ -39,6 +39,13 @@ jobs:
         run: python3 tools/check_editable_3d.py
       - name: Expressive synthesis native regression
         run: python3 tools/check_expressive_synthesis.py
+      - name: Physical voice native regression
+        run: python3 tools/check_physical_voice.py
+      - name: Check violin lab scores
+        run: |
+          cargo run --quiet -p mcore-cli -- check examples/violin-lab/p4
+          cargo run --quiet -p mcore-cli -- check examples/violin-lab/p5-neutral
+          cargo run --quiet -p mcore-cli -- check examples/violin-lab/p5-expressive
       - name: Check A/B epic score
         run: |
           cargo run --quiet -p mcore-cli -- check examples/iron-horizon-legacy

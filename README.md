@@ -467,3 +467,7 @@ examples/
 первого публичного релиза в репозитории должен появиться файл `LICENSE`.
 
 Experimental expressive synth extensions: [Expressive synthesis](docs/expressive-synthesis.md).
+
+### Experimental physical voices (P5)
+
+`builtin.synth(physical_voice: 1, ...)` separates score timing, performance targets and voice lifetime. See [the P5 contract](docs/physical-voice.md) and [dry violin comparison](examples/violin-lab/README.md). Run `python3 tools/render_violin_lab.py` after compiling the native CLI.

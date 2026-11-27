@@ -71,3 +71,7 @@ track melody(clock: main, tuning: t, instrument: violin) -> master {
 ```
 
 A/B score: [Iron Horizon expressive](../examples/iron-horizon-expressive/README.md). The comparison preserves musical timing; the final timbre mix needs native listening.
+
+## P5 — independent voice lifetime
+
+See [Physical voice lifetime](physical-voice.md) for opt-in `physical_voice: 1`, continuous state, performer pressure, post-note release and harmonic body excitation. The dry pentatonic [violin lab](../examples/violin-lab/README.md) compares P4, P5-neutral and P5-expressive.

@@ -9,10 +9,15 @@ use std::f64::consts::TAU;
 use std::fmt;
 use std::sync::Arc;
 
+#[path = "physical.rs"]
+mod physical;
+use physical::{PerformanceAction, PhysicalVoice};
+
 #[derive(Clone, Copy, Debug)]
 struct Voice {
     active: bool,
     note_index: usize,
+    gate_frame: i64,
     end_frame: i64,
     phase: f64,
     phase_step: f64,
@@ -29,6 +34,7 @@ struct Voice {
 enum VoiceSource {
     Sine,
     Synth(ModalVoice),
+    Physical(PhysicalVoice),
     Sample {
         asset_index: usize,
         position: f64,
@@ -392,6 +398,7 @@ impl Default for Voice {
         Self {
             active: false,
             note_index: 0,
+            gate_frame: 0,
             end_frame: 0,
             phase: 0.0,
             phase_step: 0.0,
@@ -730,6 +737,13 @@ impl SineEngine {
                             right: sample * voice.right_gain,
                         }
                     }
+                    VoiceSource::Physical(physical) => {
+                        let sample = physical.next();
+                        StereoFrame {
+                            left: sample * voice.left_gain,
+                            right: sample * voice.right_gain,
+                        }
+                    }
                     VoiceSource::Sample {
                         step,
                         asset_index,
@@ -870,14 +884,23 @@ impl SineEngine {
     fn release_finished(&mut self, frame: i64) -> u64 {
         let mut ended = 0;
         for voice in &mut self.voices {
-            let continues_now = voice.active
-                && voice.end_frame == frame
+            if !voice.active {
+                continue;
+            }
+            let continues_now = voice.gate_frame == frame
                 && self.snapshot.notes()[voice.note_index]
                     .legato_to()
                     .is_some();
-            if voice.active && voice.end_frame <= frame && !continues_now {
+            if continues_now {
+                continue;
+            }
+            if voice.end_frame <= frame {
                 voice.active = false;
                 ended += 1;
+            } else if voice.gate_frame <= frame {
+                if let VoiceSource::Physical(physical) = &mut voice.source {
+                    physical.release();
+                }
             }
         }
         ended
@@ -900,27 +923,17 @@ impl SineEngine {
 
     fn activate(&mut self, note_index: usize, frame: i64) {
         let note = &self.snapshot.notes()[note_index];
-        let end_frame = if note.articulation() == Articulation::Staccato {
-            let frames = note.end_frame() - note.start_frame();
-            let gate = (frames as f64 * 0.55).ceil().max(1.0) as i64;
-            note.start_frame()
-                .saturating_add(gate)
-                .min(note.end_frame())
-        } else {
-            note.end_frame()
-        };
-        if frame >= end_frame {
+        let gate_frame = note.performance_gate().off_frame;
+        if frame >= gate_frame {
             return;
         }
+        let mut end_frame = gate_frame;
         let predecessor = note.legato_from().and_then(|index| {
             self.voices.iter().position(|voice| {
-                voice.active && voice.note_index == index && voice.end_frame == frame
+                voice.active && voice.note_index == index && voice.gate_frame == frame
             })
         });
-        let previous = predecessor.and_then(|index| match self.voices[index].source {
-            VoiceSource::Synth(synth) => Some(synth),
-            _ => None,
-        });
+        let previous = predecessor.map(|index| self.voices[index].source);
         let (slot, stolen) = predecessor.map_or_else(|| self.voice_slot(), |index| (index, false));
         if stolen {
             self.stolen_voices += 1;
@@ -965,11 +978,25 @@ impl SineEngine {
                     seed,
                     note.articulation(),
                 );
-                synth.linked_to = note.legato_to().is_some();
-                if let Some(previous) = previous {
-                    synth.continue_from(previous);
+                if t.physical_voice {
+                    let action =
+                        PerformanceAction::new(t, synth, elapsed_frames, note.performance());
+                    let physical = match previous {
+                        Some(VoiceSource::Physical(mut physical)) => {
+                            physical.retarget(action);
+                            physical
+                        }
+                        _ => PhysicalVoice::new(action),
+                    };
+                    end_frame = gate_frame.saturating_add(physical.tail_frames());
+                    VoiceSource::Physical(physical)
+                } else {
+                    synth.linked_to = note.legato_to().is_some();
+                    if let Some(VoiceSource::Synth(previous)) = previous {
+                        synth.continue_from(previous);
+                    }
+                    VoiceSource::Synth(synth)
                 }
-                VoiceSource::Synth(synth)
             }
             InstrumentKind::BuiltinSampler => VoiceSource::Sample {
                 asset_index: note
@@ -991,6 +1018,7 @@ impl SineEngine {
         self.voices[slot] = Voice {
             active: true,
             note_index,
+            gate_frame,
             end_frame,
             phase,
             phase_step: note.phase_step_radians(),
@@ -1014,11 +1042,12 @@ impl SineEngine {
             .iter()
             .enumerate()
             .min_by_key(|(index, voice)| {
-                let reserved = voice.end_frame == self.frame
+                let reserved = voice.gate_frame == self.frame
                     && self.snapshot.notes()[voice.note_index]
                         .legato_to()
                         .is_some();
-                (reserved, voice.end_frame, voice.note_index, *index)
+                let held = voice.gate_frame > self.frame;
+                (reserved, held, voice.end_frame, voice.note_index, *index)
             })
             .map(|(index, _)| index)
             .expect("engine configuration guarantees at least one voice");

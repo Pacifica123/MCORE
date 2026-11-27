@@ -636,7 +636,7 @@ impl Application {
                 return Err(ApplicationError::UnsupportedPitch(track_id.to_owned()));
             };
             block.push_str(&format!(
-                "    event e{index:05} at {} from {} = note({}, duration: {}, velocity: {}, pan: {}{})\n",
+                "    event e{index:05} at {} from {} = note({}, duration: {}, velocity: {}, pan: {}{}{})\n",
                 rational_source(note.start().value()),
                 quoted(note.id().as_str()),
                 degree,
@@ -644,6 +644,11 @@ impl Application {
                 rational_source(note.velocity().get()),
                 rational_source(note.pan().get()),
                 if note.articulation() == mcore_domain::Articulation::Normal { String::new() } else { format!(", articulation: {}", note.articulation().as_str()) },
+                if note.performance().pressure_start == 100 && note.performance().pressure_end == 100 {
+                    String::new()
+                } else {
+                    format!(", pressure_start: {}, pressure_end: {}", note.performance().pressure_start, note.performance().pressure_end)
+                },
             ));
         }
         block.push_str("}\n");
@@ -1048,6 +1053,31 @@ mod tests {
             app.document().tracks[1].notes()[0].pitch(),
             mcore_domain::Pitch::Degree { degree: 7, .. }
         ));
+    }
+
+    #[test]
+    fn materialization_preserves_performance_gesture() {
+        let fixture = Fixture::new();
+        let path = fixture.root().join("score/main.mcore");
+        let source = fs::read_to_string(&path)
+            .expect("score")
+            .replace("builtin.sine()", "builtin.synth(physical_voice: 1)")
+            .replace(
+                "duration: 1 / 2",
+                "duration: 1 / 2, pressure_start: 28, pressure_end: 83, articulation: legato",
+            );
+        fs::write(path, source).expect("write performance fixture");
+        let mut app = Application::open(fixture.root()).expect("open");
+        let original = app.document().tracks[0].notes()[0].performance();
+        app.execute(
+            0,
+            ApplicationCommand::MaterializeTrack {
+                track_id: "track:pulse".to_owned(),
+            },
+        )
+        .expect("materialize performance");
+        assert_eq!(app.document().tracks[1].notes()[0].performance(), original);
+        assert_eq!(app.document().tracks[1].notes()[1].performance(), original);
     }
 
     #[test]

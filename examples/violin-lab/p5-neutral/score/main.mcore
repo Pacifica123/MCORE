@@ -1,0 +1,107 @@
+// D minor pentatonic. Degree zero = D4. 100 BPM. Dry mono-source stereo center.
+tuning t = edo(12, period: 2/1, reference: 293665/1000 Hz)
+clock main = tempo(100 bpm) * meter(4/4)
+bus master = master(gain: 2/3, pan: 0)
+instrument violin = builtin.synth(harmonics: 24, body_hz: 2400, brightness: 80, brightness_end: 87, body_end: 85, attack_ms: 28, release_ms: 55, vibrato_start_cents: 3, vibrato_cents: 19, vibrato_rate_mhz: 5400, harmonic_mix: 78, noise_mix: 9, transient_mix: 3, transient_ms: 11, noise_color: 56, resonance_mix: 10, resonator1_hz: 285, resonator2_hz: 2400, resonator_decay_ms: 120, pitch_start_cents: -3, pitch_end_cents: 0, glide_ms: 28, human_attack_pct: 12, human_pitch_cents: 3, human_velocity_pct: 5, phase_spread: 8, human_seed: 42, physical_voice: 1, control_ms: 12, body_drive: 80)
+track violin(clock: main, tuning: t, instrument: violin) -> master {
+
+    // 01 Sustain
+    event v000 at 0 from "event:lab.v000" = note(0, duration: 4, velocity: 3/4, pan: 0, articulation: normal)
+
+    // 02 Detache
+    event v001 at 5 from "event:lab.v001" = note(0, duration: 3/8, velocity: 3/4, pan: 0, articulation: normal)
+    event v002 at 11/2 from "event:lab.v002" = note(3, duration: 3/8, velocity: 3/4, pan: 0, articulation: normal)
+    event v003 at 6 from "event:lab.v003" = note(5, duration: 3/8, velocity: 3/4, pan: 0, articulation: normal)
+    event v004 at 13/2 from "event:lab.v004" = note(7, duration: 3/8, velocity: 3/4, pan: 0, articulation: normal)
+    event v005 at 7 from "event:lab.v005" = note(10, duration: 3/8, velocity: 3/4, pan: 0, articulation: normal)
+    event v006 at 15/2 from "event:lab.v006" = note(7, duration: 3/8, velocity: 3/4, pan: 0, articulation: normal)
+    event v007 at 8 from "event:lab.v007" = note(5, duration: 3/8, velocity: 3/4, pan: 0, articulation: normal)
+    event v008 at 17/2 from "event:lab.v008" = note(3, duration: 3/8, velocity: 3/4, pan: 0, articulation: normal)
+
+    // 03 Legato
+    event v009 at 10 from "event:lab.v009" = note(0, duration: 1/2, velocity: 3/4, pan: 0, articulation: normal)
+    event v010 at 21/2 from "event:lab.v010" = note(3, duration: 1/2, velocity: 3/4, pan: 0, articulation: legato)
+    event v011 at 11 from "event:lab.v011" = note(5, duration: 1/2, velocity: 3/4, pan: 0, articulation: legato)
+    event v012 at 23/2 from "event:lab.v012" = note(7, duration: 1/2, velocity: 3/4, pan: 0, articulation: legato)
+    event v013 at 12 from "event:lab.v013" = note(10, duration: 1/2, velocity: 3/4, pan: 0, articulation: legato)
+    event v014 at 25/2 from "event:lab.v014" = note(7, duration: 1/2, velocity: 3/4, pan: 0, articulation: legato)
+    event v015 at 13 from "event:lab.v015" = note(5, duration: 1/2, velocity: 3/4, pan: 0, articulation: legato)
+    event v016 at 27/2 from "event:lab.v016" = note(3, duration: 1/2, velocity: 3/4, pan: 0, articulation: legato)
+
+    // 04 Staccato
+    event v017 at 15 from "event:lab.v017" = note(0, duration: 1/2, velocity: 3/4, pan: 0, articulation: staccato)
+    event v018 at 31/2 from "event:lab.v018" = note(3, duration: 1/2, velocity: 3/4, pan: 0, articulation: staccato)
+    event v019 at 16 from "event:lab.v019" = note(5, duration: 1/2, velocity: 3/4, pan: 0, articulation: staccato)
+    event v020 at 33/2 from "event:lab.v020" = note(7, duration: 1/2, velocity: 3/4, pan: 0, articulation: staccato)
+    event v021 at 17 from "event:lab.v021" = note(10, duration: 1/2, velocity: 3/4, pan: 0, articulation: staccato)
+    event v022 at 35/2 from "event:lab.v022" = note(7, duration: 1/2, velocity: 3/4, pan: 0, articulation: staccato)
+    event v023 at 18 from "event:lab.v023" = note(5, duration: 1/2, velocity: 3/4, pan: 0, articulation: staccato)
+    event v024 at 37/2 from "event:lab.v024" = note(3, duration: 1/2, velocity: 3/4, pan: 0, articulation: staccato)
+
+    // 05 Portamento
+    event v025 at 20 from "event:lab.v025" = note(0, duration: 1, velocity: 3/4, pan: 0, articulation: normal)
+    event v026 at 21 from "event:lab.v026" = note(7, duration: 1, velocity: 3/4, pan: 0, articulation: legato)
+    event v027 at 22 from "event:lab.v027" = note(12, duration: 1, velocity: 3/4, pan: 0, articulation: legato)
+    event v028 at 23 from "event:lab.v028" = note(7, duration: 1, velocity: 3/4, pan: 0, articulation: legato)
+
+    // 06 Messa-di-voce approximation
+    event v029 at 25 from "event:lab.v029" = note(7, duration: 2, velocity: 3/4, pan: 0, articulation: normal)
+    event v030 at 27 from "event:lab.v030" = note(7, duration: 2, velocity: 3/4, pan: 0, articulation: legato)
+
+    // 07 Accents
+    event v031 at 30 from "event:lab.v031" = note(12, duration: 3/8, velocity: 7/10, pan: 0, articulation: accent)
+    event v032 at 61/2 from "event:lab.v032" = note(12, duration: 3/8, velocity: 7/10, pan: 0, articulation: normal)
+    event v033 at 31 from "event:lab.v033" = note(12, duration: 3/8, velocity: 7/10, pan: 0, articulation: normal)
+    event v034 at 63/2 from "event:lab.v034" = note(10, duration: 3/8, velocity: 7/10, pan: 0, articulation: accent)
+    event v035 at 32 from "event:lab.v035" = note(12, duration: 3/8, velocity: 7/10, pan: 0, articulation: accent)
+    event v036 at 65/2 from "event:lab.v036" = note(12, duration: 3/8, velocity: 7/10, pan: 0, articulation: normal)
+    event v037 at 33 from "event:lab.v037" = note(12, duration: 3/8, velocity: 7/10, pan: 0, articulation: normal)
+    event v038 at 67/2 from "event:lab.v038" = note(7, duration: 3/8, velocity: 7/10, pan: 0, articulation: accent)
+
+    // 08 Register leaps
+    event v039 at 35 from "event:lab.v039" = note(-5, duration: 1/2, velocity: 3/4, pan: 0, articulation: normal)
+    event v040 at 71/2 from "event:lab.v040" = note(12, duration: 1/2, velocity: 3/4, pan: 0, articulation: legato)
+    event v041 at 36 from "event:lab.v041" = note(0, duration: 1/2, velocity: 3/4, pan: 0, articulation: legato)
+    event v042 at 73/2 from "event:lab.v042" = note(19, duration: 1/2, velocity: 3/4, pan: 0, articulation: legato)
+    event v043 at 37 from "event:lab.v043" = note(3, duration: 1/2, velocity: 3/4, pan: 0, articulation: normal)
+    event v044 at 75/2 from "event:lab.v044" = note(15, duration: 1/2, velocity: 3/4, pan: 0, articulation: legato)
+    event v045 at 38 from "event:lab.v045" = note(5, duration: 1/2, velocity: 3/4, pan: 0, articulation: legato)
+    event v046 at 77/2 from "event:lab.v046" = note(10, duration: 1/2, velocity: 3/4, pan: 0, articulation: legato)
+
+    // 09 Tremolo approximation
+    event v047 at 40 from "event:lab.v047" = note(7, duration: 1/4, velocity: 3/5, pan: 0, articulation: staccato)
+    event v048 at 161/4 from "event:lab.v048" = note(7, duration: 1/4, velocity: 3/5, pan: 0, articulation: staccato)
+    event v049 at 81/2 from "event:lab.v049" = note(7, duration: 1/4, velocity: 3/5, pan: 0, articulation: staccato)
+    event v050 at 163/4 from "event:lab.v050" = note(7, duration: 1/4, velocity: 3/5, pan: 0, articulation: staccato)
+    event v051 at 41 from "event:lab.v051" = note(7, duration: 1/4, velocity: 3/5, pan: 0, articulation: staccato)
+    event v052 at 165/4 from "event:lab.v052" = note(7, duration: 1/4, velocity: 3/5, pan: 0, articulation: staccato)
+    event v053 at 83/2 from "event:lab.v053" = note(7, duration: 1/4, velocity: 3/5, pan: 0, articulation: staccato)
+    event v054 at 167/4 from "event:lab.v054" = note(7, duration: 1/4, velocity: 3/5, pan: 0, articulation: staccato)
+    event v055 at 42 from "event:lab.v055" = note(7, duration: 1/4, velocity: 3/5, pan: 0, articulation: staccato)
+    event v056 at 169/4 from "event:lab.v056" = note(7, duration: 1/4, velocity: 3/5, pan: 0, articulation: staccato)
+    event v057 at 85/2 from "event:lab.v057" = note(7, duration: 1/4, velocity: 3/5, pan: 0, articulation: staccato)
+    event v058 at 171/4 from "event:lab.v058" = note(7, duration: 1/4, velocity: 3/5, pan: 0, articulation: staccato)
+    event v059 at 43 from "event:lab.v059" = note(7, duration: 1/4, velocity: 3/5, pan: 0, articulation: staccato)
+    event v060 at 173/4 from "event:lab.v060" = note(7, duration: 1/4, velocity: 3/5, pan: 0, articulation: staccato)
+    event v061 at 87/2 from "event:lab.v061" = note(7, duration: 1/4, velocity: 3/5, pan: 0, articulation: staccato)
+    event v062 at 175/4 from "event:lab.v062" = note(7, duration: 1/4, velocity: 3/5, pan: 0, articulation: staccato)
+
+    // 10 Double stops
+    event v063 at 45 from "event:lab.v063" = note(0, duration: 3/2, velocity: 1/2, pan: 0, articulation: normal)
+    event v064 at 45 from "event:lab.v064" = note(7, duration: 3/2, velocity: 1/2, pan: 0, articulation: normal)
+    event v065 at 47 from "event:lab.v065" = note(3, duration: 3/2, velocity: 1/2, pan: 0, articulation: normal)
+    event v066 at 47 from "event:lab.v066" = note(10, duration: 3/2, velocity: 1/2, pan: 0, articulation: normal)
+
+    // 11 Cantabile
+    event v067 at 50 from "event:lab.v067" = note(0, duration: 1, velocity: 3/4, pan: 0, articulation: normal)
+    event v068 at 51 from "event:lab.v068" = note(3, duration: 1/2, velocity: 3/4, pan: 0, articulation: legato)
+    event v069 at 103/2 from "event:lab.v069" = note(5, duration: 1/2, velocity: 3/4, pan: 0, articulation: legato)
+    event v070 at 52 from "event:lab.v070" = note(7, duration: 3/2, velocity: 3/4, pan: 0, articulation: legato)
+    event v071 at 107/2 from "event:lab.v071" = note(10, duration: 1/2, velocity: 3/4, pan: 0, articulation: legato)
+    event v072 at 54 from "event:lab.v072" = note(12, duration: 1, velocity: 3/4, pan: 0, articulation: accent)
+    event v073 at 55 from "event:lab.v073" = note(10, duration: 1/2, velocity: 3/4, pan: 0, articulation: legato)
+    event v074 at 111/2 from "event:lab.v074" = note(7, duration: 1/2, velocity: 3/4, pan: 0, articulation: legato)
+    event v075 at 56 from "event:lab.v075" = note(5, duration: 1/2, velocity: 3/4, pan: 0, articulation: legato)
+    event v076 at 113/2 from "event:lab.v076" = note(3, duration: 1/2, velocity: 3/4, pan: 0, articulation: legato)
+    event v077 at 57 from "event:lab.v077" = note(0, duration: 1, velocity: 3/4, pan: 0, articulation: legato)
+}

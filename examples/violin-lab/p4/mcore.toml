@@ -1,0 +1,6 @@
+format = "mcore-project"
+format_version = 0
+project_id = "project:violin-lab-p4"
+title = "Violin lab p4"
+entry = "score/main.mcore"
+deterministic_seed = 7302026

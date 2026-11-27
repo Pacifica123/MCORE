@@ -1096,7 +1096,7 @@ impl Compiler<'_> {
                     velocity,
                     pan,
                 )
-                .with_articulation(event.articulation),
+                .with_performance(event.performance),
             );
         }
 
@@ -1125,7 +1125,7 @@ impl Compiler<'_> {
                 duration,
                 velocity,
                 pan,
-                articulation,
+                performance,
                 ..
             } = expression
             else {
@@ -1210,7 +1210,7 @@ impl Compiler<'_> {
                     pan,
                     source_id,
                 )
-                .with_articulation(*articulation),
+                .with_performance(*performance),
             );
         }
 
@@ -1234,7 +1234,7 @@ impl Compiler<'_> {
                 duration,
                 velocity,
                 pan,
-                articulation,
+                performance,
                 span,
                 ..
             } => {
@@ -1266,7 +1266,7 @@ impl Compiler<'_> {
                         degree: *degree,
                         velocity,
                         pan,
-                        articulation: *articulation,
+                        performance: *performance,
                         span: *span,
                     }],
                     duration,
@@ -1379,7 +1379,7 @@ impl Compiler<'_> {
                     degree: event.degree,
                     velocity: event.velocity,
                     pan: event.pan,
-                    articulation: event.articulation,
+                    performance: event.performance,
                     span: event.span,
                 });
             }
@@ -1465,7 +1465,7 @@ struct PatternEvent {
     degree: i64,
     velocity: Rational,
     pan: Rational,
-    articulation: mcore_domain::Articulation,
+    performance: mcore_domain::PerformanceGesture,
     span: TextSpan,
 }
 
@@ -1748,6 +1748,24 @@ arrangement form(clock: main, start: first, default: full) {
                 group[1].articulation(),
                 mcore_domain::Articulation::Staccato
             );
+        }
+    }
+
+    #[test]
+    fn pressure_survives_pattern_expansion() {
+        let source = SCORE
+            .replace("builtin.sine()", "builtin.synth(physical_voice: 1)")
+            .replace(
+                "velocity: 4/5",
+                "velocity: 4/5, pressure_start: 35, pressure_end: 90",
+            );
+        let parsed = parse("score/main.mcore", source);
+        assert!(parsed.diagnostics.is_empty(), "{:#?}", parsed.diagnostics);
+        let compiled = compile(&parsed.syntax, metadata());
+        let document = compiled.document.expect("valid performance score");
+        for group in document.tracks[0].notes().chunks(3) {
+            assert_eq!(group[1].performance().pressure_start, 35);
+            assert_eq!(group[1].performance().pressure_end, 90);
         }
     }
 

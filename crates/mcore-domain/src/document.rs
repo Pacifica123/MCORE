@@ -145,6 +145,9 @@ pub struct Timbre {
     pub human_velocity_pct: u8,
     pub phase_spread: u8,
     pub human_seed: u32,
+    pub physical_voice: bool,
+    pub control_ms: u32,
+    pub body_drive: u8,
     pub legato: bool,
     pub glide_ms: u32,
     pub harmonic_mix: u8,
@@ -183,6 +186,9 @@ impl Default for Timbre {
             human_velocity_pct: 0,
             phase_spread: 0,
             human_seed: 0,
+            physical_voice: false,
+            control_ms: 12,
+            body_drive: 70,
             legato: false,
             glide_ms: 0,
             harmonic_mix: 100,
@@ -222,6 +228,8 @@ impl Timbre {
             && self.resonator2_hz <= 20000
             && (1..=5000).contains(&self.resonator_decay_ms)
             && (self.resonance_mix == 0 || self.resonator1_hz > 0 || self.resonator2_hz > 0)
+            && (1..=200).contains(&self.control_ms)
+            && self.body_drive <= 100
             && self.glide_ms <= 2000
             && self.human_attack_pct <= 100
             && self.human_pitch_cents <= 100
@@ -602,6 +610,29 @@ impl Articulation {
     }
 }
 
+/// Performer intent attached to a note, separate from pitch and score time.
+/// Pressure is a normalized excitation control, not a physical force in newtons.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PerformanceGesture {
+    pub articulation: Articulation,
+    pub pressure_start: u8,
+    pub pressure_end: u8,
+}
+
+impl PerformanceGesture {
+    pub const DEFAULT: Self = Self {
+        articulation: Articulation::Normal,
+        pressure_start: 100,
+        pressure_end: 100,
+    };
+}
+
+impl Default for PerformanceGesture {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NoteEvent {
     id: EventId,
@@ -611,7 +642,7 @@ pub struct NoteEvent {
     velocity: UnitValue,
     pan: BipolarValue,
     origin: EventOrigin,
-    articulation: Articulation,
+    performance: PerformanceGesture,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -637,7 +668,7 @@ impl NoteEvent {
             velocity,
             pan,
             origin: EventOrigin::Procedural,
-            articulation: Articulation::Normal,
+            performance: PerformanceGesture::DEFAULT,
         }
     }
 
@@ -658,7 +689,7 @@ impl NoteEvent {
             velocity,
             pan,
             origin: EventOrigin::Materialized { source_event },
-            articulation: Articulation::Normal,
+            performance: PerformanceGesture::DEFAULT,
         }
     }
 
@@ -687,12 +718,21 @@ impl NoteEvent {
     }
 
     pub const fn with_articulation(mut self, articulation: Articulation) -> Self {
-        self.articulation = articulation;
+        self.performance.articulation = articulation;
         self
     }
 
     pub const fn articulation(&self) -> Articulation {
-        self.articulation
+        self.performance.articulation
+    }
+
+    pub const fn with_performance(mut self, performance: PerformanceGesture) -> Self {
+        self.performance = performance;
+        self
+    }
+
+    pub const fn performance(&self) -> PerformanceGesture {
+        self.performance
     }
 
     pub const fn origin(&self) -> &EventOrigin {
@@ -1122,6 +1162,17 @@ impl ProjectDocument {
             }
 
             for note in track.notes() {
+                let gesture = note.performance();
+                if gesture.pressure_start > 100
+                    || gesture.pressure_end > 100
+                    || ((gesture.pressure_start != 100 || gesture.pressure_end != 100)
+                        && !matches!(instrument_kinds.get(track.instrument().as_str()),
+                            Some(InstrumentKind::Synth(t)) if t.physical_voice))
+                {
+                    return Err(DocumentError::InvalidPerformance {
+                        event_id: note.id().as_str().to_owned(),
+                    });
+                }
                 if note.articulation() != Articulation::Normal
                     && !matches!(
                         instrument_kinds.get(track.instrument().as_str()),
@@ -1474,6 +1525,9 @@ pub enum DocumentError {
     UnsupportedArticulation {
         event_id: String,
     },
+    InvalidPerformance {
+        event_id: String,
+    },
     InvalidInstrumentAsset {
         instrument_id: String,
     },
@@ -1580,6 +1634,10 @@ impl fmt::Display for DocumentError {
             Self::InvalidAudioAssetPath { asset_id } => {
                 write!(formatter, "audio asset {asset_id:?} has an empty path")
             }
+            Self::InvalidPerformance { event_id } => write!(
+                formatter,
+                "pressure requires physical_voice: 1 and values in 0..=100 for {event_id}"
+            ),
             Self::UnsupportedArticulation { event_id } => write!(
                 formatter,
                 "articulation requires builtin.synth for {event_id}"

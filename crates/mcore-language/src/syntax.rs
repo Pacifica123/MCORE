@@ -178,7 +178,7 @@ pub enum Expression {
         duration: RationalLiteral,
         velocity: Option<RationalLiteral>,
         pan: Option<RationalLiteral>,
-        articulation: mcore_domain::Articulation,
+        performance: mcore_domain::PerformanceGesture,
         span: TextSpan,
     },
     Rest {

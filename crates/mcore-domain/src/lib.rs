@@ -16,8 +16,8 @@ pub use document::{
     ArrangementGraph, ArrangementSection, ArrangementTransition, ArrangementTransitionKind,
     Articulation, AudioAsset, AutomationLane, AutomationPoint, Bus, BusKind, BusSend, Clock,
     ClockRelation, DocumentError, EXPERIMENTAL_FORMAT_VERSION, EventOrigin, Instrument,
-    InstrumentKind, Meter, NoteEvent, ParameterKind, ParameterTarget, ProjectDocument,
-    ProjectMetadata, Reverb, Timbre, Track,
+    InstrumentKind, Meter, NoteEvent, ParameterKind, ParameterTarget, PerformanceGesture,
+    ProjectDocument, ProjectMetadata, Reverb, Timbre, Track,
 };
 pub use id::{
     ArrangementId, AudioAssetId, AutomationId, BusId, ClockId, EventId, IdError, InstrumentId,
