@@ -286,6 +286,11 @@ impl Parser<'_> {
                 "vibrato_cents" if n <= 100 => t.vibrato_cents = n as u8,
                 "stiffness" if n <= 100 => t.stiffness = n as u8,
                 "pick" if n <= 100 => t.pick = n as u8,
+                "human_attack_pct" if n <= 100 => t.human_attack_pct = n as u8,
+                "human_pitch_cents" if n <= 100 => t.human_pitch_cents = n as u8,
+                "human_velocity_pct" if n <= 100 => t.human_velocity_pct = n as u8,
+                "phase_spread" if n <= 100 => t.phase_spread = n as u8,
+                "human_seed" => t.human_seed = n,
                 "legato" if n <= 1 => t.legato = n == 1,
                 "glide_ms" if n <= 2000 => t.glide_ms = n,
                 "harmonic_mix" if n <= 100 => t.harmonic_mix = n as u8,
@@ -1258,6 +1263,7 @@ impl Parser<'_> {
         let mut duration = None;
         let mut velocity = None;
         let mut pan = None;
+        let mut articulation = None;
 
         if self.at(SyntaxTokenKind::Comma) {
             self.bump();
@@ -1265,6 +1271,30 @@ impl Parser<'_> {
         while !self.at(SyntaxTokenKind::RightParenthesis) && !self.at(SyntaxTokenKind::EndOfFile) {
             let field = self.expect_name("expected note field name")?;
             self.expect(SyntaxTokenKind::Colon, "expected ':' after note field name")?;
+            if field.text == "articulation" {
+                let name = self.expect_name("expected articulation name")?;
+                let value = match name.text.as_str() {
+                    "normal" => mcore_domain::Articulation::Normal,
+                    "accent" => mcore_domain::Articulation::Accent,
+                    "staccato" => mcore_domain::Articulation::Staccato,
+                    "tenuto" => mcore_domain::Articulation::Tenuto,
+                    "legato" => mcore_domain::Articulation::Legato,
+                    _ => {
+                        self.error(name.span, "MCL103", "unknown articulation");
+                        mcore_domain::Articulation::Normal
+                    }
+                };
+                if articulation.replace(value).is_some() {
+                    self.error(field.span, "MCL102", "duplicate articulation");
+                }
+                if self.at(SyntaxTokenKind::Comma) {
+                    self.bump();
+                } else if !self.at(SyntaxTokenKind::RightParenthesis) {
+                    self.error_current("MCL100", "expected ',' between note fields");
+                    break;
+                }
+                continue;
+            }
             let value = self.parse_rational()?;
             match field.text.as_str() {
                 "duration" => self.set_literal_field(&mut duration, field.span, value, "duration"),
@@ -1273,7 +1303,7 @@ impl Parser<'_> {
                 unknown => self.error(
                     field.span,
                     "MCL103",
-                    format!("unknown note field {unknown:?}; expected duration, velocity, or pan"),
+                    format!("unknown note field {unknown:?}; expected duration, velocity, pan, or articulation"),
                 ),
             }
             if self.at(SyntaxTokenKind::Comma) {
@@ -1303,6 +1333,7 @@ impl Parser<'_> {
             duration,
             velocity,
             pan,
+            articulation: articulation.unwrap_or_default(),
             span: start.cover(closing.span),
         })
     }

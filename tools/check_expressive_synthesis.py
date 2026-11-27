@@ -103,6 +103,28 @@ def p3(project):
     render(project, params, base=room.replace("65", "101"), valid=False)
 
 
+def p4(project):
+    params = "harmonics: 12, attack_ms: 10, release_ms: 25"
+    track = TRACK.replace("duration: 2)", "duration: 2, articulation: staccato)")
+    staccato = render(project, params, track=track)
+    assert rms(staccato[1000:12000]) > 100 and rms(staccato[30000:40000]) == 0
+    normal = render(project, params)
+    assert rms(normal[30000:40000]) > 100
+    phrase = TRACK.replace("note(0, duration: 2)", "seq(note(0, duration: 1, articulation: tenuto), note(7, duration: 1, articulation: legato))")
+    assert rms(render(project, params, track=phrase)[23500:24500]) > 100
+    human = params + ", human_attack_pct: 45, human_velocity_pct: 25, human_pitch_cents: 15, phase_spread: 70, human_seed: 42"
+    a = render(project, human)
+    assert a == render(project, human, block=64)
+    assert a != normal and a != render(project, human.replace("42", "43"))
+    render(project, params, track=TRACK.replace("duration: 2)", "duration: 2, articulation: missing)"), valid=False)
+    render(project, "human_pitch_cents: 101", valid=False)
+    repeated = TRACK.replace("note(0, duration: 2)", "note(0, duration: 1, articulation: staccato).repeat(2)")
+    data = render(project, params, track=repeated)
+    assert rms(data[15000:23000]) == 0 and rms(data[39000:47000]) == 0
+    explicit = 'track line(clock: main, tuning: t, instrument: s) -> master { event e at 0 from "event:source" = note(0, duration: 2, articulation: staccato) }'
+    assert staccato == render(project, params, track=explicit)
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         project = Path(tmp)
@@ -112,6 +134,7 @@ def main():
         p1(project)
         p2(project)
         p3(project)
+        p4(project)
     print("PASS: expressive synthesis regressions")
 
 

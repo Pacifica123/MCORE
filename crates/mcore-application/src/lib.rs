@@ -636,13 +636,14 @@ impl Application {
                 return Err(ApplicationError::UnsupportedPitch(track_id.to_owned()));
             };
             block.push_str(&format!(
-                "    event e{index:05} at {} from {} = note({}, duration: {}, velocity: {}, pan: {})\n",
+                "    event e{index:05} at {} from {} = note({}, duration: {}, velocity: {}, pan: {}{})\n",
                 rational_source(note.start().value()),
                 quoted(note.id().as_str()),
                 degree,
                 rational_source(note.duration().value()),
                 rational_source(note.velocity().get()),
                 rational_source(note.pan().get()),
+                if note.articulation() == mcore_domain::Articulation::Normal { String::new() } else { format!(", articulation: {}", note.articulation().as_str()) },
             ));
         }
         block.push_str("}\n");

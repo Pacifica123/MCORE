@@ -1084,17 +1084,20 @@ impl Compiler<'_> {
                     continue;
                 }
             };
-            notes.push(mcore_domain::NoteEvent::new(
-                event_id,
-                MusicalTime::new(clock_id.clone(), event.offset, TimeUnit::Beats),
-                duration,
-                Pitch::Degree {
-                    tuning: tuning_id.clone(),
-                    degree: event.degree,
-                },
-                velocity,
-                pan,
-            ));
+            notes.push(
+                mcore_domain::NoteEvent::new(
+                    event_id,
+                    MusicalTime::new(clock_id.clone(), event.offset, TimeUnit::Beats),
+                    duration,
+                    Pitch::Degree {
+                        tuning: tuning_id.clone(),
+                        degree: event.degree,
+                    },
+                    velocity,
+                    pan,
+                )
+                .with_articulation(event.articulation),
+            );
         }
 
         let mut explicit_names = HashSet::new();
@@ -1122,6 +1125,7 @@ impl Compiler<'_> {
                 duration,
                 velocity,
                 pan,
+                articulation,
                 ..
             } = expression
             else {
@@ -1193,18 +1197,21 @@ impl Compiler<'_> {
                     continue;
                 }
             };
-            notes.push(mcore_domain::NoteEvent::materialized(
-                event_id,
-                MusicalTime::new(clock_id.clone(), position_value, TimeUnit::Beats),
-                duration,
-                Pitch::Degree {
-                    tuning: tuning_id.clone(),
-                    degree: *degree,
-                },
-                velocity,
-                pan,
-                source_id,
-            ));
+            notes.push(
+                mcore_domain::NoteEvent::materialized(
+                    event_id,
+                    MusicalTime::new(clock_id.clone(), position_value, TimeUnit::Beats),
+                    duration,
+                    Pitch::Degree {
+                        tuning: tuning_id.clone(),
+                        degree: *degree,
+                    },
+                    velocity,
+                    pan,
+                    source_id,
+                )
+                .with_articulation(*articulation),
+            );
         }
 
         Some(Track::new(
@@ -1227,6 +1234,7 @@ impl Compiler<'_> {
                 duration,
                 velocity,
                 pan,
+                articulation,
                 span,
                 ..
             } => {
@@ -1258,6 +1266,7 @@ impl Compiler<'_> {
                         degree: *degree,
                         velocity,
                         pan,
+                        articulation: *articulation,
                         span: *span,
                     }],
                     duration,
@@ -1370,6 +1379,7 @@ impl Compiler<'_> {
                     degree: event.degree,
                     velocity: event.velocity,
                     pan: event.pan,
+                    articulation: event.articulation,
                     span: event.span,
                 });
             }
@@ -1455,6 +1465,7 @@ struct PatternEvent {
     degree: i64,
     velocity: Rational,
     pan: Rational,
+    articulation: mcore_domain::Articulation,
     span: TextSpan,
 }
 
@@ -1721,6 +1732,23 @@ arrangement form(clock: main, start: first, default: full) {
             document.tracks[0].notes()[1].pan().get(),
             Rational::new(-1, 2).expect("valid")
         );
+    }
+
+    #[test]
+    fn expressive_articulation_survives_pattern_expansion() {
+        let source = SCORE
+            .replace("builtin.sine()", "builtin.synth(human_seed: 15)")
+            .replace("velocity: 4/5", "velocity: 4/5, articulation: staccato");
+        let parsed = parse("score/main.mcore", source);
+        assert!(parsed.diagnostics.is_empty(), "{:#?}", parsed.diagnostics);
+        let compiled = compile(&parsed.syntax, metadata());
+        let document = compiled.document.expect("valid expressive score");
+        for group in document.tracks[0].notes().chunks(3) {
+            assert_eq!(
+                group[1].articulation(),
+                mcore_domain::Articulation::Staccato
+            );
+        }
     }
 
     #[test]

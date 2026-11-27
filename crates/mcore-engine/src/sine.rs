@@ -1,5 +1,5 @@
 use mcore_capture::CaptureProcessor;
-use mcore_domain::InstrumentKind;
+use mcore_domain::{Articulation, InstrumentKind};
 use mcore_mixer::{MixerConfigError, MixerRuntime, StereoFrame};
 use mcore_plugin::{PluginGraphRuntime, PluginRuntimeConfigError};
 use mcore_scheduler::ExecutionSnapshot;
@@ -20,6 +20,9 @@ struct Voice {
     bus_index: usize,
     left_gain: f32,
     right_gain: f32,
+    target_left_gain: f32,
+    target_right_gain: f32,
+    gain_ramp: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -54,6 +57,10 @@ fn mix_bits(mut value: u64) -> u64 {
 fn noise_at(seed: u64, frame: u64) -> f64 {
     let bits = mix_bits(seed.wrapping_add(frame.wrapping_mul(0x9e3779b97f4a7c15)));
     (bits >> 11) as f64 * (2.0 / 9007199254740992.0) - 1.0
+}
+
+fn variation(seed: u64, lane: u64) -> f64 {
+    noise_at(seed ^ 0x7afed9019264b1d5, lane)
 }
 
 fn note_seed(id: &str, start: i64) -> u64 {
@@ -127,25 +134,44 @@ struct ModalVoice {
     glide_delta: f64,
     transition: f64,
     fundamental: f64,
+    gate: f64,
 }
 
 impl ModalVoice {
     fn new(
-        t: mcore_domain::Timbre,
-        hz: f64,
+        mut t: mcore_domain::Timbre,
+        mut hz: f64,
         rate: f64,
         elapsed: f64,
         frames: f64,
         strength: f64,
         seed: u64,
+        articulation: Articulation,
     ) -> Self {
+        let attack_factor = 1.0 + variation(seed, 0) * f64::from(t.human_attack_pct) / 100.0;
+        hz *= 2f64.powf(variation(seed, 1) * f64::from(t.human_pitch_cents) / 1200.0);
+        let gate = if articulation == Articulation::Staccato {
+            (frames * 0.55).max(1.0) / rate
+        } else {
+            frames / rate
+        };
+        match articulation {
+            Articulation::Accent => {
+                t.attack_ms = (f64::from(t.attack_ms) * 0.6) as u32;
+                t.brightness = t.brightness.saturating_add(12).min(100);
+                t.brightness_end = t.brightness_end.map(|v| v.saturating_add(12).min(100));
+            }
+            Articulation::Tenuto => t.release_ms = t.release_ms.min(12),
+            Articulation::Staccato => t.release_ms = t.release_ms.min(35),
+            _ => {}
+        }
         let mut v = Self {
             modes: [Mode::default(); 32],
             count: 0,
             age: elapsed / rate,
             dt: 1.0 / rate,
             duration: frames / rate,
-            attack: f64::from(t.attack_ms) / 1000.0,
+            attack: f64::from(t.attack_ms) / 1000.0 * attack_factor,
             release: f64::from(t.release_ms) / 1000.0,
             vibrato: 2f64.powf(f64::from(t.vibrato_cents) / 1200.0) - 1.0,
             vibrato_start: 2f64
@@ -174,6 +200,7 @@ impl ModalVoice {
             glide_delta: 0.0,
             transition: (frames / rate).min(0.005),
             fundamental: hz,
+            gate,
         };
         let mix_total =
             (v.harmonic_mix + v.noise_mix + v.transient_mix + v.resonance_mix).max(100.0);
@@ -224,7 +251,10 @@ impl ModalVoice {
                 weight,
                 weight_end,
                 damping,
-                phase_offset: 0.0,
+                phase_offset: variation(seed, 10 + u64::from(harmonic))
+                    * TAU
+                    * f64::from(t.phase_spread)
+                    / 100.0,
                 previous_weight: 0.0,
             };
             v.count += 1;
@@ -240,6 +270,9 @@ impl ModalVoice {
     fn next(&mut self) -> f32 {
         let t = self.age;
         self.age += self.dt;
+        if t >= self.gate {
+            return 0.0;
+        }
         let progress = (t / self.duration.max(self.dt)).clamp(0.0, 1.0);
         let phase_time = self.phase_time(t);
         let attack = if self.linked_from {
@@ -250,7 +283,7 @@ impl ModalVoice {
         let release = if self.linked_to {
             1.0
         } else {
-            ((self.duration - t) / self.release.max(self.dt)).clamp(0.0, 1.0)
+            ((self.gate - t) / self.release.max(self.dt)).clamp(0.0, 1.0)
         };
         let transition = (t / self.transition.max(self.dt)).clamp(0.0, 1.0);
         let ratio = self.frequency_ratio(t);
@@ -267,7 +300,7 @@ impl ModalVoice {
                 // Smooth taper near Nyquist during a downward glide from a high note.
                 let limit = ((0.5 / self.dt - m.hz * ratio) / (0.025 / self.dt)).clamp(0.0, 1.0);
                 weight
-                    * if self.glide_delta == 0.0 { 1.0 } else { limit }
+                    * (if self.glide_delta == 0.0 { 1.0 } else { limit })
                     * (TAU * m.hz * phase_time + m.phase_offset).sin()
             })
             .sum();
@@ -366,6 +399,9 @@ impl Default for Voice {
             bus_index: 0,
             left_gain: 0.0,
             right_gain: 0.0,
+            target_left_gain: 0.0,
+            target_right_gain: 0.0,
+            gain_ramp: 0,
         }
     }
 }
@@ -671,6 +707,13 @@ impl SineEngine {
                 if !voice.active {
                     continue;
                 }
+                if voice.gain_ramp > 0 {
+                    voice.left_gain +=
+                        (voice.target_left_gain - voice.left_gain) / voice.gain_ramp as f32;
+                    voice.right_gain +=
+                        (voice.target_right_gain - voice.right_gain) / voice.gain_ramp as f32;
+                    voice.gain_ramp -= 1;
+                }
                 let input = match &mut voice.source {
                     VoiceSource::Sine => {
                         let sample = voice.phase.sin() as f32;
@@ -857,6 +900,18 @@ impl SineEngine {
 
     fn activate(&mut self, note_index: usize, frame: i64) {
         let note = &self.snapshot.notes()[note_index];
+        let end_frame = if note.articulation() == Articulation::Staccato {
+            let frames = note.end_frame() - note.start_frame();
+            let gate = (frames as f64 * 0.55).ceil().max(1.0) as i64;
+            note.start_frame()
+                .saturating_add(gate)
+                .min(note.end_frame())
+        } else {
+            note.end_frame()
+        };
+        if frame >= end_frame {
+            return;
+        }
         let predecessor = note.legato_from().and_then(|index| {
             self.voices.iter().position(|voice| {
                 voice.active && voice.note_index == index && voice.end_frame == frame
@@ -872,17 +927,43 @@ impl SineEngine {
         }
         let elapsed_frames = frame.saturating_sub(note.start_frame()) as f64;
         let phase = (elapsed_frames * note.phase_step_radians()) % TAU;
+        let mut left_gain = note.left_gain();
+        let mut right_gain = note.right_gain();
         let source = match note.instrument_kind() {
             InstrumentKind::BuiltinSine => VoiceSource::Sine,
             InstrumentKind::Synth(t) => {
+                let seed = note_seed(note.event_id().as_str(), note.start_frame());
+                let seed = if t.human_seed == 0 {
+                    seed
+                } else {
+                    mix_bits(seed ^ u64::from(t.human_seed))
+                };
+                let accent = if note.articulation() == Articulation::Accent {
+                    1.15
+                } else {
+                    1.0
+                };
+                let amplitude = f64::from(left_gain.hypot(right_gain));
+                let factor =
+                    (1.0 + variation(seed, 2) * f64::from(t.human_velocity_pct) / 100.0) * accent;
+                let factor = if amplitude > 0.0 {
+                    factor.min(1.0 / amplitude)
+                } else {
+                    factor
+                } as f32;
+                if t.human_velocity_pct != 0 || note.articulation() == Articulation::Accent {
+                    left_gain *= factor;
+                    right_gain *= factor;
+                }
                 let mut synth = ModalVoice::new(
                     t,
                     note.frequency_hz(),
                     f64::from(self.snapshot.sample_rate().get()),
                     elapsed_frames,
                     (note.end_frame() - note.start_frame()) as f64,
-                    f64::from(note.left_gain().hypot(note.right_gain())).min(1.0),
-                    note_seed(note.event_id().as_str(), note.start_frame()),
+                    f64::from(left_gain.hypot(right_gain)).min(1.0),
+                    seed,
+                    note.articulation(),
                 );
                 synth.linked_to = note.legato_to().is_some();
                 if let Some(previous) = previous {
@@ -898,16 +979,28 @@ impl SineEngine {
                 step: note.sample_step,
             },
         };
+        let (initial_left, initial_right, gain_ramp) = if let Some(index) = predecessor {
+            (
+                self.voices[index].left_gain,
+                self.voices[index].right_gain,
+                (self.snapshot.sample_rate().get() / 200).max(1),
+            )
+        } else {
+            (left_gain, right_gain, 0)
+        };
         self.voices[slot] = Voice {
             active: true,
             note_index,
-            end_frame: note.end_frame(),
+            end_frame,
             phase,
             phase_step: note.phase_step_radians(),
             source,
             bus_index: note.output_bus_index(),
-            left_gain: note.left_gain(),
-            right_gain: note.right_gain(),
+            left_gain: initial_left,
+            right_gain: initial_right,
+            target_left_gain: left_gain,
+            target_right_gain: right_gain,
+            gain_ramp,
         };
     }
 

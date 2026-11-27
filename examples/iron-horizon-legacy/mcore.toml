@@ -1,0 +1,6 @@
+format = "mcore-project"
+format_version = 0
+project_id = "project:iron-horizon-legacy"
+title = "Iron Horizon — Legacy"
+entry = "score/main.mcore"
+deterministic_seed = 3412026

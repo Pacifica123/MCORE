@@ -140,6 +140,11 @@ pub struct Timbre {
     pub vibrato_cents: u8,
     pub stiffness: u8,
     pub pick: u8,
+    pub human_attack_pct: u8,
+    pub human_pitch_cents: u8,
+    pub human_velocity_pct: u8,
+    pub phase_spread: u8,
+    pub human_seed: u32,
     pub legato: bool,
     pub glide_ms: u32,
     pub harmonic_mix: u8,
@@ -173,6 +178,11 @@ impl Default for Timbre {
             vibrato_cents: 0,
             stiffness: 0,
             pick: 0,
+            human_attack_pct: 0,
+            human_pitch_cents: 0,
+            human_velocity_pct: 0,
+            phase_spread: 0,
+            human_seed: 0,
             legato: false,
             glide_ms: 0,
             harmonic_mix: 100,
@@ -213,6 +223,10 @@ impl Timbre {
             && (1..=5000).contains(&self.resonator_decay_ms)
             && (self.resonance_mix == 0 || self.resonator1_hz > 0 || self.resonator2_hz > 0)
             && self.glide_ms <= 2000
+            && self.human_attack_pct <= 100
+            && self.human_pitch_cents <= 100
+            && self.human_velocity_pct <= 100
+            && self.phase_spread <= 100
             && self.body_end <= 100
             && self.excitation_start <= 100
             && self.excitation_end <= 100
@@ -566,6 +580,28 @@ impl AutomationLane {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Articulation {
+    #[default]
+    Normal,
+    Accent,
+    Staccato,
+    Tenuto,
+    Legato,
+}
+
+impl Articulation {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Accent => "accent",
+            Self::Staccato => "staccato",
+            Self::Tenuto => "tenuto",
+            Self::Legato => "legato",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NoteEvent {
     id: EventId,
@@ -575,6 +611,7 @@ pub struct NoteEvent {
     velocity: UnitValue,
     pan: BipolarValue,
     origin: EventOrigin,
+    articulation: Articulation,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -600,6 +637,7 @@ impl NoteEvent {
             velocity,
             pan,
             origin: EventOrigin::Procedural,
+            articulation: Articulation::Normal,
         }
     }
 
@@ -620,6 +658,7 @@ impl NoteEvent {
             velocity,
             pan,
             origin: EventOrigin::Materialized { source_event },
+            articulation: Articulation::Normal,
         }
     }
 
@@ -645,6 +684,15 @@ impl NoteEvent {
 
     pub const fn pan(&self) -> BipolarValue {
         self.pan
+    }
+
+    pub const fn with_articulation(mut self, articulation: Articulation) -> Self {
+        self.articulation = articulation;
+        self
+    }
+
+    pub const fn articulation(&self) -> Articulation {
+        self.articulation
     }
 
     pub const fn origin(&self) -> &EventOrigin {
@@ -1041,6 +1089,11 @@ impl ProjectDocument {
             }
         }
 
+        let instrument_kinds: HashMap<_, _> = self
+            .instruments
+            .iter()
+            .map(|i| (i.id().as_str(), i.kind()))
+            .collect();
         let mut event_ids = HashSet::new();
         for track in &self.tracks {
             if !clocks.contains_key(track.default_clock().as_str()) {
@@ -1069,6 +1122,16 @@ impl ProjectDocument {
             }
 
             for note in track.notes() {
+                if note.articulation() != Articulation::Normal
+                    && !matches!(
+                        instrument_kinds.get(track.instrument().as_str()),
+                        Some(InstrumentKind::Synth(_))
+                    )
+                {
+                    return Err(DocumentError::UnsupportedArticulation {
+                        event_id: note.id().as_str().to_owned(),
+                    });
+                }
                 if !event_ids.insert(note.id().as_str()) {
                     return Err(DocumentError::duplicate("event", note.id().as_str()));
                 }
@@ -1408,6 +1471,9 @@ pub enum DocumentError {
     InvalidReverb {
         bus_id: String,
     },
+    UnsupportedArticulation {
+        event_id: String,
+    },
     InvalidInstrumentAsset {
         instrument_id: String,
     },
@@ -1514,6 +1580,10 @@ impl fmt::Display for DocumentError {
             Self::InvalidAudioAssetPath { asset_id } => {
                 write!(formatter, "audio asset {asset_id:?} has an empty path")
             }
+            Self::UnsupportedArticulation { event_id } => write!(
+                formatter,
+                "articulation requires builtin.synth for {event_id}"
+            ),
             Self::InvalidReverb { bus_id } => {
                 write!(formatter, "invalid reverb parameters for {bus_id}")
             }

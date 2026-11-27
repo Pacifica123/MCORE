@@ -56,3 +56,18 @@ All bus types accept `reverb_mix` (0–100, default 0), `reverb_decay_ms` (100�
 bus room = aux(output: master, gain: 1/3, pan: 0, reverb_mix: 100, reverb_decay_ms: 2600, reverb_damping: 55, reverb_diffusion: 80)
 send hall = dry -> room(gain: 1/2)
 ```
+
+## P4 — performance
+
+Per-note `articulation: normal|accent|staccato|tenuto|legato` is accepted for synth (normal is the default). Accent shortens attack, raises brightness and scales velocity with a unit-gain cap. Staccato gates the DSP at 55% of scheduled duration and blocks voice links; score timing and rest positions are unchanged. Tenuto limits the end fade to 12 ms. Legato requests a link from the previous adjacent note, even without instrument-wide legato. Pattern repetition, stretching, arrangement and materialization preserve articulation. Legato ramps stereo gains over 5 ms; phase randomization applies only to freshly started modes.
+
+`human_attack_pct`, `human_velocity_pct`, `human_pitch_cents`, `phase_spread` accept 0–100, all default 0. Attack and velocity vary symmetrically around the base, pitch is a static per-event cents offset, phase is independently varied per harmonic. `human_seed` is an unsigned 32-bit integer, default 0. The hash includes event ID and absolute frame: different arrangement visits vary, identical snapshots and block subdivisions reproduce the same waveform. Materializing/reordering events can change IDs and therefore the exact variation. Timing humanization is deliberately not included; musical grids remain exact. Phase offsets do not move score pitch. This is a deterministic performance layer, not a physical player model.
+
+```mcore
+instrument violin = builtin.synth(harmonics: 20, attack_ms: 45, legato: 1, glide_ms: 35, human_attack_pct: 20, human_pitch_cents: 5, human_velocity_pct: 9, phase_spread: 18, human_seed: 42)
+track melody(clock: main, tuning: t, instrument: violin) -> master {
+    play seq(note(0, duration: 1, articulation: accent), note(7, duration: 1, articulation: legato), note(4, duration: 1, articulation: staccato))
+}
+```
+
+A/B score: [Iron Horizon expressive](../examples/iron-horizon-expressive/README.md). The comparison preserves musical timing; the final timbre mix needs native listening.

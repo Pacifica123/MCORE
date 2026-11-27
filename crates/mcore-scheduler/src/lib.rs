@@ -88,6 +88,7 @@ pub struct ScheduledNote {
     left_gain: f32,
     right_gain: f32,
     arrangement_visit: Option<usize>,
+    articulation: mcore_domain::Articulation,
     legato_from: Option<usize>,
     legato_to: Option<usize>,
 }
@@ -143,6 +144,10 @@ impl ScheduledNote {
 
     pub const fn right_gain(&self) -> f32 {
         self.right_gain
+    }
+
+    pub const fn articulation(&self) -> mcore_domain::Articulation {
+        self.articulation
     }
 
     pub const fn legato_from(&self) -> Option<usize> {
@@ -553,6 +558,7 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
                 left_gain,
                 right_gain,
                 arrangement_visit: None,
+                articulation: note.articulation(),
                 legato_from: None,
                 legato_to: None,
             });
@@ -593,7 +599,7 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
 fn prepare_legato(notes: &mut [ScheduledNote]) {
     let mut tracks: HashMap<TrackId, Vec<usize>> = HashMap::new();
     for (i, note) in notes.iter().enumerate() {
-        if matches!(note.instrument_kind, InstrumentKind::Synth(t) if t.legato) {
+        if matches!(note.instrument_kind, InstrumentKind::Synth(_)) {
             tracks.entry(note.track_id.clone()).or_default().push(i);
         }
     }
@@ -610,7 +616,12 @@ fn prepare_legato(notes: &mut [ScheduledNote]) {
         }
         for (position, pair) in indices.windows(2).enumerate() {
             let (a, b) = (pair[0], pair[1]);
-            if isolated[position]
+            let legato = matches!(notes[b].instrument_kind, InstrumentKind::Synth(t) if t.legato)
+                || notes[b].articulation == mcore_domain::Articulation::Legato;
+            if legato
+                && notes[a].articulation != mcore_domain::Articulation::Staccato
+                && notes[b].articulation != mcore_domain::Articulation::Staccato
+                && isolated[position]
                 && isolated[position + 1]
                 && notes[a].end_frame == notes[b].start_frame
                 && notes[a].instrument_id == notes[b].instrument_id
