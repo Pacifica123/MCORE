@@ -11,6 +11,7 @@ members = [
     "crates/mcore-language",
     "crates/mcore-live",
     "crates/mcore-mixer",
+    "crates/mcore-physics",
     "crates/mcore-plugin",
     "crates/mcore-plugin-host",
     "crates/mcore-reference-clap",

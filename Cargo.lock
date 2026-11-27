@@ -184,6 +184,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mcore-physics"
+version = "0.1.0-mvp"
+
+[[package]]
 name = "mcore-plugin"
 version = "0.1.0-mvp"
 dependencies = [

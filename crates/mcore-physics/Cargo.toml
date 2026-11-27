@@ -1,0 +1,11 @@
+[package]
+name = "mcore-physics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Independent physical simulation and verification for MCORE"
+publish = false
+
+[lints]
+workspace = true

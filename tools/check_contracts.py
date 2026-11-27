@@ -13,6 +13,11 @@ ROOT = Path(__file__).resolve().parent.parent
 REQUIRED_FILES = (
     "Cargo.toml",
     "Cargo.lock",
+    "docs/physics/contract.md",
+    "crates/mcore-physics/Cargo.toml",
+    "crates/mcore-physics/src/lib.rs",
+    "crates/mcore-physics/src/bin/physics-lab.rs",
+    "tools/physics/check_physics.py",
     "README.md",
     "docs/architecture.md",
     "docs/application-api-and-minimal-editor.md",
@@ -121,6 +126,7 @@ def check_example_manifest() -> None:
 def check_workspace_members() -> None:
     workspace = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
     for member in (
+        "crates/mcore-physics",
         "crates/mcore-application",
         "crates/mcore-assets",
         "crates/mcore-audio",
