@@ -1,0 +1,148 @@
+// Four isolated statements, then ensemble. Beat unit = quarter note.
+
+tuning chamber = edo(19, period: 2/1, reference: 330 Hz)
+
+clock main = tempo(96 bpm) * meter(4/4)
+
+bus master = master(gain: 4/5, pan: 0)
+
+bus stage = group(output: master, gain: 1, pan: 0)
+
+bus room = aux(output: master, gain: 1/4, pan: 1/2)
+
+send wall = stage -> room(gain: 1/4, delay: 3/4 beats on main)
+
+instrument violin = builtin.synth(harmonics: 22, body_hz: 2500, brightness: 85, attack_ms: 65, vibrato_cents: 18, release_ms: 65)
+
+track violin(clock: main, tuning: chamber, instrument: violin) -> stage {
+    play seq(
+        note(0, duration: 1, velocity: 3/4, pan: -1/4),
+        note(1, duration: 1, velocity: 3/4, pan: -1/4),
+        note(6, duration: 1, velocity: 3/4, pan: -1/4),
+        note(11, duration: 1, velocity: 3/4, pan: -1/4),
+        note(0, duration: 1, velocity: 4/5, pan: -1/4),
+        note(6, duration: 1, velocity: 4/5, pan: -1/4),
+        note(11, duration: 2, velocity: 4/5, pan: -1/4),
+        rest(duration: 24),
+        note(0, duration: 1, velocity: 2/5, pan: -1/4),
+        note(6, duration: 1, velocity: 2/5, pan: -1/4),
+        note(11, duration: 2, velocity: 2/5, pan: -1/4),
+        note(-5, duration: 1, velocity: 2/5, pan: -1/4),
+        note(1, duration: 1, velocity: 2/5, pan: -1/4),
+        note(6, duration: 2, velocity: 2/5, pan: -1/4),
+        note(3, duration: 1, velocity: 2/5, pan: -1/4),
+        note(9, duration: 1, velocity: 2/5, pan: -1/4),
+        note(14, duration: 2, velocity: 2/5, pan: -1/4),
+        note(0, duration: 1, velocity: 2/5, pan: -1/4),
+        note(6, duration: 1, velocity: 2/5, pan: -1/4),
+        note(11, duration: 2, velocity: 2/5, pan: -1/4)
+    )
+}
+
+instrument guitar = builtin.synth(harmonics: 22, body_hz: 210, brightness: 75, pick: 19, attack_ms: 3, decay_ms: 950, release_ms: 38)
+
+track guitar(clock: main, tuning: chamber, instrument: guitar) -> stage {
+    play seq(
+        rest(duration: 8),
+        note(0, duration: 1, velocity: 3/4, pan: 1/4),
+        note(1, duration: 1, velocity: 3/4, pan: 1/4),
+        note(6, duration: 1, velocity: 3/4, pan: 1/4),
+        note(11, duration: 1, velocity: 3/4, pan: 1/4),
+        note(-19, duration: 1/2, velocity: 4/5, pan: 1/4),
+        note(-8, duration: 1/2, velocity: 4/5, pan: 1/4),
+        note(-2, duration: 1/2, velocity: 4/5, pan: 1/4),
+        note(6, duration: 1/2, velocity: 4/5, pan: 1/4),
+        note(0, duration: 2, velocity: 4/5, pan: 1/4),
+        rest(duration: 16),
+        note(-19, duration: 1/2, velocity: 2/5, pan: 1/4),
+        note(-8, duration: 1/2, velocity: 2/5, pan: 1/4),
+        note(-2, duration: 1/2, velocity: 2/5, pan: 1/4),
+        note(6, duration: 1/2, velocity: 2/5, pan: 1/4),
+        note(0, duration: 2, velocity: 2/5, pan: 1/4),
+        note(-24, duration: 1/2, velocity: 2/5, pan: 1/4),
+        note(-13, duration: 1/2, velocity: 2/5, pan: 1/4),
+        note(-7, duration: 1/2, velocity: 2/5, pan: 1/4),
+        note(1, duration: 1/2, velocity: 2/5, pan: 1/4),
+        note(-5, duration: 2, velocity: 2/5, pan: 1/4),
+        note(-16, duration: 1/2, velocity: 2/5, pan: 1/4),
+        note(-5, duration: 1/2, velocity: 2/5, pan: 1/4),
+        note(1, duration: 1/2, velocity: 2/5, pan: 1/4),
+        note(9, duration: 1/2, velocity: 2/5, pan: 1/4),
+        note(3, duration: 2, velocity: 2/5, pan: 1/4),
+        note(-19, duration: 1/2, velocity: 2/5, pan: 1/4),
+        note(-8, duration: 1/2, velocity: 2/5, pan: 1/4),
+        note(-2, duration: 1/2, velocity: 2/5, pan: 1/4),
+        note(6, duration: 1/2, velocity: 2/5, pan: 1/4),
+        note(0, duration: 2, velocity: 2/5, pan: 1/4)
+    )
+}
+
+instrument trumpet = builtin.synth(harmonics: 18, body_hz: 1250, brightness: 97, attack_ms: 27, release_ms: 30)
+
+track trumpet(clock: main, tuning: chamber, instrument: trumpet) -> stage {
+    play seq(
+        rest(duration: 16),
+        note(0, duration: 1, velocity: 3/4, pan: 1/8),
+        note(1, duration: 1, velocity: 3/4, pan: 1/8),
+        note(6, duration: 1, velocity: 3/4, pan: 1/8),
+        note(11, duration: 1, velocity: 3/4, pan: 1/8),
+        note(0, duration: 3/4, velocity: 4/5, pan: 1/8),
+        note(0, duration: 1/4, velocity: 4/5, pan: 1/8),
+        note(11, duration: 1, velocity: 4/5, pan: 1/8),
+        note(14, duration: 2, velocity: 4/5, pan: 1/8),
+        rest(duration: 8),
+        note(0, duration: 3/4, velocity: 2/5, pan: 1/8),
+        note(0, duration: 1/4, velocity: 2/5, pan: 1/8),
+        note(11, duration: 1, velocity: 2/5, pan: 1/8),
+        note(14, duration: 2, velocity: 2/5, pan: 1/8),
+        note(-5, duration: 3/4, velocity: 2/5, pan: 1/8),
+        note(-5, duration: 1/4, velocity: 2/5, pan: 1/8),
+        note(6, duration: 1, velocity: 2/5, pan: 1/8),
+        note(9, duration: 2, velocity: 2/5, pan: 1/8),
+        note(3, duration: 3/4, velocity: 2/5, pan: 1/8),
+        note(3, duration: 1/4, velocity: 2/5, pan: 1/8),
+        note(14, duration: 1, velocity: 2/5, pan: 1/8),
+        note(17, duration: 2, velocity: 2/5, pan: 1/8),
+        note(0, duration: 3/4, velocity: 2/5, pan: 1/8),
+        note(0, duration: 1/4, velocity: 2/5, pan: 1/8),
+        note(11, duration: 1, velocity: 2/5, pan: 1/8),
+        note(14, duration: 2, velocity: 2/5, pan: 1/8)
+    )
+}
+
+instrument grand = builtin.synth(harmonics: 26, body_hz: 540, brightness: 86, pick: 9, stiffness: 28, attack_ms: 4, decay_ms: 1600, release_ms: 120)
+
+track grand(clock: main, tuning: chamber, instrument: grand) -> stage {
+    play seq(
+        rest(duration: 24),
+        note(0, duration: 1, velocity: 3/4, pan: -1/8),
+        note(1, duration: 1, velocity: 3/4, pan: -1/8),
+        note(6, duration: 1, velocity: 3/4, pan: -1/8),
+        note(11, duration: 1, velocity: 3/4, pan: -1/8),
+        note(-19, duration: 1, velocity: 4/5, pan: -1/8),
+        note(-8, duration: 1/2, velocity: 4/5, pan: -1/8),
+        note(-2, duration: 1/2, velocity: 4/5, pan: -1/8),
+        note(6, duration: 1/2, velocity: 4/5, pan: -1/8),
+        note(11, duration: 3/2, velocity: 4/5, pan: -1/8),
+        note(-19, duration: 1, velocity: 2/5, pan: -1/8),
+        note(-8, duration: 1/2, velocity: 2/5, pan: -1/8),
+        note(-2, duration: 1/2, velocity: 2/5, pan: -1/8),
+        note(6, duration: 1/2, velocity: 2/5, pan: -1/8),
+        note(11, duration: 3/2, velocity: 2/5, pan: -1/8),
+        note(-24, duration: 1, velocity: 2/5, pan: -1/8),
+        note(-13, duration: 1/2, velocity: 2/5, pan: -1/8),
+        note(-7, duration: 1/2, velocity: 2/5, pan: -1/8),
+        note(1, duration: 1/2, velocity: 2/5, pan: -1/8),
+        note(6, duration: 3/2, velocity: 2/5, pan: -1/8),
+        note(-16, duration: 1, velocity: 2/5, pan: -1/8),
+        note(-5, duration: 1/2, velocity: 2/5, pan: -1/8),
+        note(1, duration: 1/2, velocity: 2/5, pan: -1/8),
+        note(9, duration: 1/2, velocity: 2/5, pan: -1/8),
+        note(14, duration: 3/2, velocity: 2/5, pan: -1/8),
+        note(-19, duration: 1, velocity: 2/5, pan: -1/8),
+        note(-8, duration: 1/2, velocity: 2/5, pan: -1/8),
+        note(-2, duration: 1/2, velocity: 2/5, pan: -1/8),
+        note(6, duration: 1/2, velocity: 2/5, pan: -1/8),
+        note(11, duration: 3/2, velocity: 2/5, pan: -1/8)
+    )
+}

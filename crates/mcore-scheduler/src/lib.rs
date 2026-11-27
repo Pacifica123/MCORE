@@ -78,6 +78,7 @@ pub struct ScheduledNote {
     output: BusId,
     output_bus_index: usize,
     instrument_kind: InstrumentKind,
+    pub sample_step: f64,
     sample_asset_index: Option<usize>,
     start_frame: i64,
     end_frame: i64,
@@ -462,7 +463,7 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
             .copied()
             .ok_or_else(|| ScheduleError::MissingInstrument(track.instrument().clone()))?;
         let sample_asset_index = match instrument.kind() {
-            InstrumentKind::BuiltinSine => None,
+            InstrumentKind::BuiltinSine | InstrumentKind::Synth(_) => None,
             InstrumentKind::BuiltinSampler => {
                 let asset_id = instrument.audio_asset().ok_or_else(|| {
                     ScheduleError::MissingInstrumentAsset(instrument.id().clone())
@@ -530,6 +531,9 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
                     .bus_index(track.output())
                     .ok_or_else(|| ScheduleError::MissingBus(track.output().clone()))?,
                 instrument_kind: instrument.kind(),
+                sample_step: instrument
+                    .root_hz
+                    .map_or(1.0, |root| frequency_hz / f64::from(root.get())),
                 sample_asset_index,
                 start_frame,
                 end_frame,

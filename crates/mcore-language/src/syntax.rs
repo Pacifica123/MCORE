@@ -96,7 +96,11 @@ pub struct ClockDeclaration {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum InstrumentKindSyntax {
     BuiltinSine,
-    BuiltinSampler { asset: Name },
+    Synth(mcore_domain::Timbre),
+    BuiltinSampler {
+        asset: Name,
+        root_hz: Option<std::num::NonZeroU32>,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -131,6 +135,7 @@ pub struct SendDeclaration {
     pub destination: Name,
     pub gain: Option<RationalLiteral>,
     pub delay_blocks: u32,
+    pub musical_delay: Option<(Name, RationalLiteral)>,
     pub span: TextSpan,
 }
 

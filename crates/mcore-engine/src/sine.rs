@@ -25,7 +25,102 @@ struct Voice {
 #[derive(Clone, Copy, Debug)]
 enum VoiceSource {
     Sine,
-    Sample { asset_index: usize, position: usize },
+    Synth(ModalVoice),
+    Sample {
+        asset_index: usize,
+        position: f64,
+        step: f64,
+    },
+}
+
+// Frequencies and mode weights are prepared once per note, outside the sample loop.
+#[derive(Clone, Copy, Debug, Default)]
+struct Mode {
+    hz: f64,
+    weight: f64,
+    damping: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ModalVoice {
+    modes: [Mode; 32],
+    count: usize,
+    age: f64,
+    dt: f64,
+    duration: f64,
+    attack: f64,
+    release: f64,
+    vibrato: f64,
+}
+
+impl ModalVoice {
+    fn new(
+        t: mcore_domain::Timbre,
+        hz: f64,
+        rate: f64,
+        elapsed: f64,
+        frames: f64,
+        strength: f64,
+    ) -> Self {
+        let mut v = Self {
+            modes: [Mode::default(); 32],
+            count: 0,
+            age: elapsed / rate,
+            dt: 1.0 / rate,
+            duration: frames / rate,
+            attack: f64::from(t.attack_ms) / 1000.0,
+            release: f64::from(t.release_ms) / 1000.0,
+            vibrato: 2f64.powf(f64::from(t.vibrato_cents) / 1200.0) - 1.0,
+        };
+        let stiffness = f64::from(t.stiffness) * 0.000004;
+        let mut power = 0.0;
+        for harmonic in 1..=t.harmonics.min(32) {
+            let h = f64::from(harmonic);
+            let freq = hz * h * ((1.0 + stiffness * h * h) / (1.0 + stiffness)).sqrt();
+            if freq * (1.0 + v.vibrato) >= rate / 2.0 {
+                break;
+            }
+            let mut weight =
+                h.powf(-2.4 + 1.95 * f64::from(t.brightness) / 100.0 * (0.5 + 0.5 * strength));
+            if t.body_hz > 0 {
+                // Fixed body resonance stays in place as the fundamental moves.
+                let distance = (freq / f64::from(t.body_hz)).log2();
+                weight *= 1.0 + 3.0 * (-5.0 * distance * distance).exp();
+            }
+            if t.pick > 0 {
+                weight *= (std::f64::consts::PI * h * f64::from(t.pick) / 101.0).sin();
+            }
+            let damping = if t.decay_ms == 0 {
+                0.0
+            } else {
+                (1.0 + 0.32 * (h - 1.0)) * 1000.0 / f64::from(t.decay_ms)
+            };
+            v.modes[v.count] = Mode {
+                hz: freq,
+                weight,
+                damping,
+            };
+            v.count += 1;
+            power += weight.abs();
+        }
+        for m in &mut v.modes[..v.count] {
+            m.weight /= power.max(1.0);
+        }
+        v
+    }
+    fn next(&mut self) -> f32 {
+        let t = self.age;
+        self.age += self.dt;
+        // Integrated sinusoidal frequency deviation; its derivative sets the pitch.
+        let phase_time = t + self.vibrato * (1.0 - (TAU * 5.4 * t).cos()) / (TAU * 5.4);
+        let attack = (t / self.attack.max(self.dt)).clamp(0.0, 1.0);
+        let release = ((self.duration - t) / self.release.max(self.dt)).clamp(0.0, 1.0);
+        let sample: f64 = self.modes[..self.count]
+            .iter()
+            .map(|m| m.weight * (-m.damping * t).exp() * (TAU * m.hz * phase_time).sin())
+            .sum();
+        (sample * attack * release) as f32
+    }
 }
 
 impl Default for Voice {
@@ -354,7 +449,15 @@ impl SineEngine {
                             right: sample * voice.right_gain,
                         }
                     }
+                    VoiceSource::Synth(synth) => {
+                        let sample = synth.next();
+                        StereoFrame {
+                            left: sample * voice.left_gain,
+                            right: sample * voice.right_gain,
+                        }
+                    }
                     VoiceSource::Sample {
+                        step,
                         asset_index,
                         position,
                     } => {
@@ -363,12 +466,21 @@ impl SineEngine {
                             ended_voices += 1;
                             continue;
                         };
-                        let Some(sample) = asset.frames().get(*position) else {
+                        let Some(sample) = asset.frames().get(*position as usize) else {
                             voice.active = false;
                             ended_voices += 1;
                             continue;
                         };
-                        *position = position.saturating_add(1);
+                        let next = asset
+                            .frames()
+                            .get((*position as usize).saturating_add(1))
+                            .unwrap_or(sample);
+                        let alpha = position.fract() as f32;
+                        let sample = StereoFrame {
+                            left: sample.left + (next.left - sample.left) * alpha,
+                            right: sample.right + (next.right - sample.right) * alpha,
+                        };
+                        *position += *step;
                         StereoFrame {
                             left: sample.left * voice.left_gain,
                             right: sample.right * voice.right_gain,
@@ -517,11 +629,20 @@ impl SineEngine {
         let phase = (elapsed_frames * note.phase_step_radians()) % TAU;
         let source = match note.instrument_kind() {
             InstrumentKind::BuiltinSine => VoiceSource::Sine,
+            InstrumentKind::Synth(t) => VoiceSource::Synth(ModalVoice::new(
+                t,
+                note.frequency_hz(),
+                f64::from(self.snapshot.sample_rate().get()),
+                elapsed_frames,
+                (note.end_frame() - note.start_frame()) as f64,
+                f64::from(note.left_gain().hypot(note.right_gain())).min(1.0),
+            )),
             InstrumentKind::BuiltinSampler => VoiceSource::Sample {
                 asset_index: note
                     .sample_asset_index()
                     .expect("scheduler resolves sampler asset indices"),
-                position: elapsed_frames as usize,
+                position: elapsed_frames * note.sample_step,
+                step: note.sample_step,
             },
         };
         self.voices[slot] = Voice {

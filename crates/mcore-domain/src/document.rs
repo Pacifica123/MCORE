@@ -130,7 +130,21 @@ impl Clock {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Timbre {
+    pub harmonics: u8,
+    pub body_hz: u32,
+    pub brightness: u8,
+    pub attack_ms: u32,
+    pub decay_ms: u32,
+    pub release_ms: u32,
+    pub vibrato_cents: u8,
+    pub stiffness: u8,
+    pub pick: u8,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InstrumentKind {
+    Synth(Timbre),
     BuiltinSine,
     BuiltinSampler,
 }
@@ -162,6 +176,7 @@ impl AudioAsset {
 pub struct Instrument {
     id: InstrumentId,
     kind: InstrumentKind,
+    pub root_hz: Option<std::num::NonZeroU32>,
     audio_asset: Option<AudioAssetId>,
 }
 
@@ -170,6 +185,7 @@ impl Instrument {
         Self {
             id,
             kind,
+            root_hz: None,
             audio_asset: None,
         }
     }
@@ -178,6 +194,7 @@ impl Instrument {
         Self {
             id,
             kind: InstrumentKind::BuiltinSampler,
+            root_hz: None,
             audio_asset: Some(audio_asset),
         }
     }
@@ -275,6 +292,7 @@ pub struct BusSend {
     source: BusId,
     destination: BusId,
     gain: UnitValue,
+    pub musical_delay: Option<(ClockId, MusicalDuration)>,
     delay_blocks: u32,
 }
 
@@ -291,6 +309,7 @@ impl BusSend {
             source,
             destination,
             gain,
+            musical_delay: None,
             delay_blocks,
         }
     }
@@ -316,7 +335,7 @@ impl BusSend {
     }
 
     pub const fn is_delayed(&self) -> bool {
-        self.delay_blocks > 0
+        self.delay_blocks > 0 || self.musical_delay.is_some()
     }
 }
 
@@ -722,7 +741,7 @@ impl ProjectDocument {
 
         for instrument in &self.instruments {
             match (instrument.kind(), instrument.audio_asset()) {
-                (InstrumentKind::BuiltinSine, None) => {}
+                (InstrumentKind::BuiltinSine | InstrumentKind::Synth(_), None) => {}
                 (InstrumentKind::BuiltinSampler, Some(asset))
                     if audio_assets.contains(asset.as_str()) => {}
                 (InstrumentKind::BuiltinSampler, Some(asset)) => {
@@ -733,7 +752,8 @@ impl ProjectDocument {
                         asset.as_str(),
                     ));
                 }
-                (InstrumentKind::BuiltinSine, Some(_)) | (InstrumentKind::BuiltinSampler, None) => {
+                (InstrumentKind::BuiltinSine | InstrumentKind::Synth(_), Some(_))
+                | (InstrumentKind::BuiltinSampler, None) => {
                     return Err(DocumentError::InvalidInstrumentAsset {
                         instrument_id: instrument.id().as_str().to_owned(),
                     });

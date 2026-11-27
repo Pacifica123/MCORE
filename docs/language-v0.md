@@ -71,7 +71,8 @@ derived-clock   = "clock" name "=" name ".rate" "(" rational ")"
                   [ ".phase" "(" rational ")" ]
 
 instrument      = "instrument" name "=" ( "builtin.sine" "(" ")"
-                  | "builtin.sampler" "(" "asset" ":" name ")" )
+                  | "builtin.sampler" "(" "asset" ":" name ["," "root_hz" ":" positive-integer] ")"
+                  | "builtin.synth" "(" [name ":" integer ("," name ":" integer)* [","]] ")" )
 
 bus             = "bus" name "=" bus-kind "(" [ bus-field
                   ("," bus-field)* [","] ] ")"
@@ -82,6 +83,7 @@ bus-field       = "output" ":" name | "gain" ":" rational
 send            = "send" name "=" name "->" name "(" send-field
                   ("," send-field)* [","] ")"
 send-field      = "gain" ":" rational
+                  | "delay" ":" rational ("beat" | "beats") "on" name
                   | "delay" ":" integer ("block" | "blocks")
 
 automation      = "automation" name "(" automation-field
@@ -130,8 +132,7 @@ transition      = "transition" name "->" name
 - Объявления получают стабильные namespaced ID: `clock:main`,
   `tuning:nineteen`, `asset:glass_hit`, `instrument:pulse`, `track:glass`.
 - `audio name = wav("path")` добавляет project-local WAV в проверяемый каталог.
-- `builtin.sampler(asset: name)` запускает подготовленный one-shot asset. В
-  первой версии degree не меняет скорость sample.
+- `builtin.sampler(asset: name)` запускает подготовленный one-shot asset. Поле root_hz включает транспонирование по строю дорожки.
 - `seq` соединяет элементы последовательно.
 - `rest` двигает курсор, но не создаёт событие.
 - Каждый следующий `play` начинается после длительности предыдущего `play`.
@@ -189,8 +190,7 @@ transition      = "transition" name "->" name
   `1200/divisions` центами. Обобщённый EDO произвольного ratio-периода нельзя
   подменять округлённым float, поэтому для него потребуется отдельное domain-
   представление.
-- Есть `builtin.sine()` и первый one-shot `builtin.sampler(asset: ...)` без
-  pitch shift, loop points, slicing и envelope.
+- Параметры builtin.synth, sampler и музыкальных задержек описаны в [справочнике](instrument-cookbook.md).
 - Автоматизируются только параметры шин `gain` и `pan`.
 - В снимке v0 допускается не больше 64 шин, 256 маршрутов, 256 automation
   lanes и суммарно 262144 frames задержки.

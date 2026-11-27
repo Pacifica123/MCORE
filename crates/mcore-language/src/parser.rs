@@ -242,6 +242,54 @@ impl Parser<'_> {
         })
     }
 
+    fn parse_timbre(&mut self) -> Option<mcore_domain::Timbre> {
+        let mut t = mcore_domain::Timbre {
+            harmonics: 8,
+            body_hz: 0,
+            brightness: 60,
+            attack_ms: 8,
+            decay_ms: 0,
+            release_ms: 20,
+            vibrato_cents: 0,
+            stiffness: 0,
+            pick: 0,
+        };
+        let mut seen = std::collections::HashSet::new();
+        while !self.at(SyntaxTokenKind::RightParenthesis) {
+            let key = self.expect_name("expected timbre parameter")?;
+            self.expect(
+                SyntaxTokenKind::Colon,
+                "expected ':' before parameter value",
+            )?;
+            let token = self.expect(SyntaxTokenKind::Integer, "expected unsigned integer")?;
+            let n = self.parse_u32_token(&token, "MCL101", "value exceeds u32")?;
+            if !seen.insert(key.text.clone()) {
+                self.error(key.span, "MCL102", "duplicate timbre parameter");
+            }
+            match key.text.as_str() {
+                "harmonics" if (1..=32).contains(&n) => t.harmonics = n as u8,
+                "body_hz" if n <= 20000 => t.body_hz = n,
+                "brightness" if n <= 100 => t.brightness = n as u8,
+                "attack_ms" if n <= 60000 => t.attack_ms = n,
+                "release_ms" if n <= 60000 => t.release_ms = n,
+                "decay_ms" if n <= 60000 => t.decay_ms = n,
+                "vibrato_cents" if n <= 100 => t.vibrato_cents = n as u8,
+                "stiffness" if n <= 100 => t.stiffness = n as u8,
+                "pick" if n <= 100 => t.pick = n as u8,
+                _ => self.error(
+                    key.span,
+                    "MCL103",
+                    format!("unknown or out-of-range timbre parameter {}", key.text),
+                ),
+            }
+            if !self.at(SyntaxTokenKind::Comma) {
+                break;
+            }
+            self.bump();
+        }
+        Some(t)
+    }
+
     fn parse_instrument(&mut self) -> Option<InstrumentDeclaration> {
         let start = self.expect_keyword("instrument")?.span;
         let name = self.expect_name("expected instrument name")?;
@@ -258,24 +306,48 @@ impl Parser<'_> {
         )?;
         let kind = match kind_name.text.as_str() {
             "sine" => InstrumentKindSyntax::BuiltinSine,
+            "synth" => InstrumentKindSyntax::Synth(self.parse_timbre()?),
             "sampler" => {
                 let field = self.expect_name("expected sampler field 'asset'")?;
                 if field.text != "asset" {
                     self.error(
                         field.span,
                         "MCL103",
-                        "sampler accepts only the 'asset' field",
+                        "expected asset as the first sampler field",
                     );
                 }
                 self.expect(SyntaxTokenKind::Colon, "expected ':' after sampler asset")?;
                 let asset = self.expect_name("expected audio asset name")?;
-                InstrumentKindSyntax::BuiltinSampler { asset }
+                let mut root_hz = None;
+                if self.at(SyntaxTokenKind::Comma) {
+                    self.bump();
+                    self.expect_keyword("root_hz")?;
+                    self.expect(
+                        SyntaxTokenKind::Colon,
+                        "expected ':' before sample root frequency",
+                    )?;
+                    let token = self.expect(
+                        SyntaxTokenKind::Integer,
+                        "expected positive root frequency in Hz",
+                    )?;
+                    root_hz = std::num::NonZeroU32::new(self.parse_u32_token(
+                        &token,
+                        "MCL101",
+                        "invalid root frequency",
+                    )?);
+                    if root_hz.is_none() {
+                        self.error(token.span, "MCL103", "root_hz must be positive");
+                    }
+                }
+                InstrumentKindSyntax::BuiltinSampler { asset, root_hz }
             }
             unknown => {
                 self.error(
                     kind_name.span,
                     "MCL103",
-                    format!("unknown builtin instrument {unknown:?}; expected sine or sampler"),
+                    format!(
+                        "unknown builtin instrument {unknown:?}; expected sine, synth or sampler"
+                    ),
                 );
                 InstrumentKindSyntax::BuiltinSine
             }
@@ -391,6 +463,7 @@ impl Parser<'_> {
         )?;
 
         let mut gain = None;
+        let mut musical_delay = None;
         let mut delay_blocks = None;
         while !self.at(SyntaxTokenKind::RightParenthesis) && !self.at(SyntaxTokenKind::EndOfFile) {
             let field = self.expect_name("expected send field name")?;
@@ -401,19 +474,26 @@ impl Parser<'_> {
                     self.set_literal_field(&mut gain, field.span, value, "gain");
                 }
                 "delay" => {
-                    let token = self.expect(
-                        SyntaxTokenKind::Integer,
-                        "expected integer delay block count",
-                    )?;
-                    let value = self.parse_u32_token(
-                        &token,
-                        "MCL101",
-                        "delay block count must fit 0..4294967295",
-                    )?;
-                    let unit = self.expect_name("expected 'block' after delay count")?;
-                    if unit.text != "block" && unit.text != "blocks" {
-                        self.error(unit.span, "MCL103", "send delay unit must be 'block'");
-                    }
+                    let literal = self.parse_rational()?;
+                    let unit = self.expect_name("expected block or beat")?;
+                    let value = if matches!(unit.text.as_str(), "beat" | "beats") {
+                        self.expect_keyword("on")?;
+                        let clock = self.expect_name("expected delay clock after on")?;
+                        musical_delay = Some((clock, literal));
+                        0
+                    } else if matches!(unit.text.as_str(), "block" | "blocks")
+                        && literal.denominator == 1
+                        && u32::try_from(literal.numerator).is_ok()
+                    {
+                        literal.numerator as u32
+                    } else {
+                        self.error(
+                            unit.span,
+                            "MCL103",
+                            "use an unsigned block count or positive beats on CLOCK",
+                        );
+                        0
+                    };
                     if delay_blocks.replace(value).is_some() {
                         self.error(field.span, "MCL102", "duplicate send field 'delay'");
                     }
@@ -455,6 +535,7 @@ impl Parser<'_> {
             source,
             destination,
             gain,
+            musical_delay,
             delay_blocks: delay_blocks.unwrap_or(0),
             span: start.cover(end),
         })

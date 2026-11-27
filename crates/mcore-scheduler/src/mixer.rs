@@ -233,7 +233,7 @@ struct RouteDraft {
     source_bus: usize,
     destination_bus: usize,
     gain: f32,
-    delay_blocks: u32,
+    delay_frames: usize,
 }
 
 pub(crate) fn prepare_mixer(
@@ -287,7 +287,7 @@ pub(crate) fn prepare_mixer(
                     .get(output.as_str())
                     .ok_or_else(|| ScheduleError::MissingBus(output.clone()))?,
                 gain: 1.0,
-                delay_blocks: 0,
+                delay_frames: 0,
             });
         }
     }
@@ -301,7 +301,19 @@ pub(crate) fn prepare_mixer(
                 .get(send.destination().as_str())
                 .ok_or_else(|| ScheduleError::MissingBus(send.destination().clone()))?,
             gain: send.gain().get().to_f64() as f32,
-            delay_blocks: send.delay_blocks(),
+            delay_frames: if let Some((clock, duration)) = &send.musical_delay {
+                let frames = clocks.duration_in_frames(clock, *duration)?;
+                usize::try_from(
+                    crate::time::round_frame(frames)
+                        .map_err(|_| ScheduleError::DelaySizeOverflow)?
+                        .max(1),
+                )
+                .map_err(|_| ScheduleError::DelaySizeOverflow)?
+            } else {
+                (send.delay_blocks() as usize)
+                    .checked_mul(block_frames)
+                    .ok_or(ScheduleError::DelaySizeOverflow)?
+            },
         });
     }
     if drafts.len() > MAX_MIXER_ROUTES {
@@ -321,10 +333,7 @@ pub(crate) fn prepare_mixer(
     let mut routes = Vec::with_capacity(drafts.len());
     let mut total_delay_frames = 0usize;
     for draft in drafts {
-        let delay_frames = usize::try_from(draft.delay_blocks)
-            .ok()
-            .and_then(|blocks| blocks.checked_mul(block_frames))
-            .ok_or(ScheduleError::DelaySizeOverflow)?;
+        let delay_frames = draft.delay_frames;
         let delay_offset = total_delay_frames;
         total_delay_frames = total_delay_frames
             .checked_add(delay_frames)

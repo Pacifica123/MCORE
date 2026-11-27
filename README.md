@@ -1,5 +1,8 @@
 # MCORE
 
+[Написать инструмент и партитуру: параметры, четыре тембра, пример 19-EDO](docs/instrument-cookbook.md)
+
+
 **Music Computational Orchestration and Rhythmic Engine** — Linux-first
 музыкальная среда на Rust для микротональности, полиритмии, алгоритмической
 композиции и других экспериментальных способов работы со звуком.

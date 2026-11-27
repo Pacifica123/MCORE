@@ -42,7 +42,7 @@ pub fn compile(syntax: &SyntaxTree, metadata: ProjectMetadata) -> CompilationOut
     let (audio_assets, audio_asset_ids) = compiler.compile_audio_assets();
     let (instruments, instrument_ids) = compiler.compile_instruments(&audio_asset_ids);
     let (buses, bus_ids) = compiler.compile_buses();
-    let sends = compiler.compile_sends(&bus_ids);
+    let sends = compiler.compile_sends(&bus_ids, &clock_ids);
     let automation = compiler.compile_automation(&bus_ids, &clock_ids);
     let tracks = compiler.compile_tracks(&clock_ids, &tuning_ids, &instrument_ids, &bus_ids);
     let arrangement = compiler.compile_arrangement(&clock_ids, &tracks);
@@ -440,7 +440,10 @@ impl Compiler<'_> {
                 InstrumentKindSyntax::BuiltinSine => {
                     Instrument::new(id.clone(), InstrumentKind::BuiltinSine)
                 }
-                InstrumentKindSyntax::BuiltinSampler { asset } => {
+                InstrumentKindSyntax::Synth(t) => {
+                    Instrument::new(id.clone(), InstrumentKind::Synth(*t))
+                }
+                InstrumentKindSyntax::BuiltinSampler { asset, root_hz } => {
                     let Some(asset_id) = audio_asset_ids.get(&asset.text) else {
                         self.error(
                             asset.span,
@@ -449,7 +452,9 @@ impl Compiler<'_> {
                         );
                         continue;
                     };
-                    Instrument::sampler(id.clone(), asset_id.clone())
+                    let mut sampler = Instrument::sampler(id.clone(), asset_id.clone());
+                    sampler.root_hz = *root_hz;
+                    sampler
                 }
             };
             instruments.push(instrument);
@@ -593,7 +598,11 @@ impl Compiler<'_> {
         (buses, ids)
     }
 
-    fn compile_sends(&mut self, bus_ids: &HashMap<String, BusId>) -> Vec<BusSend> {
+    fn compile_sends(
+        &mut self,
+        bus_ids: &HashMap<String, BusId>,
+        clock_ids: &HashMap<String, ClockId>,
+    ) -> Vec<BusSend> {
         let mut sends = Vec::new();
         let mut names = HashSet::new();
         for declaration in self.syntax.declarations().iter().filter_map(|item| {
@@ -611,7 +620,7 @@ impl Compiler<'_> {
                 );
                 continue;
             }
-            if let Some(send) = self.compile_send(declaration, bus_ids) {
+            if let Some(send) = self.compile_send(declaration, bus_ids, clock_ids) {
                 sends.push(send);
             }
         }
@@ -622,6 +631,7 @@ impl Compiler<'_> {
         &mut self,
         declaration: &SendDeclaration,
         bus_ids: &HashMap<String, BusId>,
+        clock_ids: &HashMap<String, ClockId>,
     ) -> Option<BusSend> {
         let id = match SendId::parse(format!("send:{}", declaration.name.text)) {
             Ok(id) => id,
@@ -667,7 +677,9 @@ impl Compiler<'_> {
                 return None;
             }
         };
-        if declaration.delay_blocks > 0 && gain.get() >= Rational::ONE {
+        if (declaration.delay_blocks > 0 || declaration.musical_delay.is_some())
+            && gain.get() >= Rational::ONE
+        {
             self.error(
                 gain_literal.span,
                 "MCL215",
@@ -675,13 +687,19 @@ impl Compiler<'_> {
             );
             return None;
         }
-        Some(BusSend::new(
-            id,
-            source,
-            destination,
-            gain,
-            declaration.delay_blocks,
-        ))
+        let mut send = BusSend::new(id, source, destination, gain, declaration.delay_blocks);
+        if let Some((clock, lit)) = &declaration.musical_delay {
+            let Some(id) = clock_ids.get(&clock.text) else {
+                self.error(clock.span, "MCL205", "unknown send delay clock");
+                return None;
+            };
+            let Ok(d) = MusicalDuration::new(self.rational(*lit)?, TimeUnit::Beats) else {
+                self.error(lit.span, "MCL209", "delay must be positive");
+                return None;
+            };
+            send.musical_delay = Some((id.clone(), d));
+        }
+        Some(send)
     }
 
     fn compile_automation(
