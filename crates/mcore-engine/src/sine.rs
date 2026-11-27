@@ -849,6 +849,16 @@ impl SineEngine {
                 };
                 self.mixer.add_input(resonator.bus_index(), output);
             }
+            for guitar in self.physics.guitars_mut() {
+                let output = match guitar.step(self.frame) {
+                    Ok(output) => output,
+                    Err(error) => {
+                        self.physics_failed = true;
+                        return Err(ProcessError::Physics(error));
+                    }
+                };
+                self.mixer.add_input(guitar.bus_index(), output);
+            }
             let tap_bus = capture
                 .as_deref()
                 .map(|capture| capture.config().source_bus_index());
@@ -1012,7 +1022,10 @@ impl SineEngine {
         let note = &self.snapshot.notes()[note_index];
         // PH gates are consumed by the persistent resonator schedule, never the
         // note voice pool. trigger_ready still counts them exactly once.
-        if note.instrument_kind() == InstrumentKind::BuiltinPhysics {
+        if matches!(
+            note.instrument_kind(),
+            InstrumentKind::BuiltinPhysics | InstrumentKind::BuiltinGuitar
+        ) {
             return;
         }
         let gate_frame = note.performance_gate().off_frame;
@@ -1036,7 +1049,9 @@ impl SineEngine {
         let mut right_gain = note.right_gain();
         let source = match note.instrument_kind() {
             InstrumentKind::BuiltinSine => VoiceSource::Sine,
-            InstrumentKind::BuiltinPhysics => unreachable!("PH note bypasses voice pool"),
+            InstrumentKind::BuiltinPhysics | InstrumentKind::BuiltinGuitar => {
+                unreachable!("PH note bypasses voice pool")
+            }
             InstrumentKind::Synth(t) => {
                 let seed = note_seed(note.event_id().as_str(), note.start_frame());
                 let seed = if t.human_seed == 0 {

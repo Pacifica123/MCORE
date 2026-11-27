@@ -547,6 +547,7 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
         let sample_asset_index = match instrument.kind() {
             InstrumentKind::BuiltinSine
             | InstrumentKind::BuiltinPhysics
+            | InstrumentKind::BuiltinGuitar
             | InstrumentKind::Synth(_) => None,
             InstrumentKind::BuiltinSampler => {
                 let asset_id = instrument.audio_asset().ok_or_else(|| {
@@ -652,7 +653,10 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
     });
     let mut physics_ports: Vec<(TrackId, InstrumentId, usize, u64, i64)> = Vec::new();
     for note in &scheduled {
-        if note.instrument_kind != InstrumentKind::BuiltinPhysics {
+        if !matches!(
+            note.instrument_kind,
+            InstrumentKind::BuiltinPhysics | InstrumentKind::BuiltinGuitar
+        ) {
             continue;
         }
         let invalid = |reason| ScheduleError::InvalidGesture {
@@ -680,7 +684,13 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
             .find(|p| p.0 == key.0 && p.1 == key.1 && p.2 == key.2 && p.3 == key.3)
         {
             if port.4 > note.gate.on_frame {
-                return Err(invalid("overlapping gates on one PH5 resonator"));
+                return Err(invalid(
+                    if note.instrument_kind == InstrumentKind::BuiltinGuitar {
+                        "overlapping gates on one PH6 virtual string"
+                    } else {
+                        "overlapping gates on one PH5 resonator"
+                    },
+                ));
             }
             port.4 = note.gate.off_frame;
         } else {

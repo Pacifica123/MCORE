@@ -505,3 +505,11 @@ a measured acoustic instrument. Use `mcore probe examples/physics-runtime`
 or `mcore render examples/physics-runtime --tail-frames 24000 --output ph5.wav`.
 See [the PH5 contract](docs/physics/instrument-runtime.md) for limits and
 `python3 -B tools/physics/check_runtime.py` for native qualification.
+
+PH6 adds a [shared-body plucked-string instrument](docs/physics/plucked-strings.md):
+`instrument guitar = builtin.guitar()`. Offline persistent virtual strings with
+stiff-string FDTD, prescribed unilateral contact, release, damping and common
+mechanical body. `python3 -B tools/physics/check_guitar.py` runs native qualification.
+For a longer 19-EDO listening witness, render `examples/physics-guitar-demo`
+with `--tail-frames 96000` and a release build. It is a synthetic guitar-like model,
+not a calibrated six-string instrument; no fret dynamics or retuning yet.

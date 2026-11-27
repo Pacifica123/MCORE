@@ -1,0 +1,9 @@
+tuning t = edo(19, period: 2/1, reference: 110 Hz)
+clock main = tempo(120 bpm) * meter(4/4)
+instrument lab = builtin.guitar()
+bus master = master(gain: 1, pan: 0)
+track lab(clock: main, tuning: t, instrument: lab) -> master {
+    event first at 0 from "event:ph6.first" = note(0, duration: 1/16, velocity: 3/4, articulation: tenuto)
+    event second at 1/16 from "event:ph6.second" = note(7, duration: 1/16, velocity: 3/5)
+    event again at 1/8 from "event:ph6.again" = note(0, duration: 1/16, velocity: 1/2)
+}

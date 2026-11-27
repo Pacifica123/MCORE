@@ -361,6 +361,7 @@ pub enum InstrumentKind {
     Synth(Timbre),
     BuiltinSine,
     BuiltinPhysics,
+    BuiltinGuitar,
     BuiltinSampler,
 }
 
@@ -1173,6 +1174,7 @@ impl ProjectDocument {
                 (
                     InstrumentKind::BuiltinSine
                     | InstrumentKind::BuiltinPhysics
+                    | InstrumentKind::BuiltinGuitar
                     | InstrumentKind::Synth(_),
                     None,
                 ) => {}
@@ -1189,6 +1191,7 @@ impl ProjectDocument {
                 (
                     InstrumentKind::BuiltinSine
                     | InstrumentKind::BuiltinPhysics
+                    | InstrumentKind::BuiltinGuitar
                     | InstrumentKind::Synth(_),
                     Some(_),
                 )
@@ -1378,7 +1381,7 @@ impl ProjectDocument {
                 let gesture = note.performance();
                 let physics = matches!(
                     instrument_kinds.get(track.instrument().as_str()),
-                    Some(InstrumentKind::BuiltinPhysics)
+                    Some(InstrumentKind::BuiltinPhysics | InstrumentKind::BuiltinGuitar)
                 );
                 if physics
                     && (gesture.string_id != 0
@@ -1401,7 +1404,16 @@ impl ProjectDocument {
                         event_id: note.id().as_str().to_owned(),
                     });
                 }
+                let guitar = matches!(
+                    instrument_kinds.get(track.instrument().as_str()),
+                    Some(InstrumentKind::BuiltinGuitar)
+                );
                 if note.articulation() != Articulation::Normal
+                    && !(guitar
+                        && matches!(
+                            note.articulation(),
+                            Articulation::Staccato | Articulation::Tenuto | Articulation::Accent
+                        ))
                     && !matches!(
                         instrument_kinds.get(track.instrument().as_str()),
                         Some(InstrumentKind::Synth(_))

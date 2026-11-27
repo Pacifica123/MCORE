@@ -440,6 +440,9 @@ impl Compiler<'_> {
                 InstrumentKindSyntax::BuiltinSine => {
                     Instrument::new(id.clone(), InstrumentKind::BuiltinSine)
                 }
+                InstrumentKindSyntax::BuiltinGuitar => {
+                    Instrument::new(id.clone(), InstrumentKind::BuiltinGuitar)
+                }
                 InstrumentKindSyntax::BuiltinPhysics => {
                     Instrument::new(id.clone(), InstrumentKind::BuiltinPhysics)
                 }

@@ -6,6 +6,7 @@ pub mod diagnostics;
 pub mod duffing;
 pub mod mechanics;
 pub mod oscillator;
+pub mod plucked;
 pub mod ports;
 pub mod radiation;
 pub mod string;

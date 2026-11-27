@@ -97,6 +97,7 @@ pub struct ClockDeclaration {
 pub enum InstrumentKindSyntax {
     BuiltinSine,
     BuiltinPhysics,
+    BuiltinGuitar,
     Synth(mcore_domain::Timbre),
     BuiltinSampler {
         asset: Name,
