@@ -1,0 +1,19 @@
+{
+  ".github/workflows/ci.yml": "62df87ced0ce5ffacfdc593ef1b5f734ccd6c78efb4fe6f6ded612d23def874f",
+  "README.md": "d45cfe72941c378c3b62bc22fa0603a2ae15c3937dfa31bdda7afb3c4594a009",
+  "crates/mcore-application/src/lib.rs": "39c082b9fee053622fca5eda4c9f0d4b4f4366d23ecafd21442fed51aeba5622",
+  "crates/mcore-domain/src/document.rs": "bc67fa5fd90916824befb12282408a8d952699499dcbb044ab52d3c643e26368",
+  "crates/mcore-domain/src/lib.rs": "e027b324dbd0b18f268dc04188c650ab849041f65c4f9a717d382c34dfdb3cb1",
+  "crates/mcore-engine/src/body.rs": null,
+  "crates/mcore-engine/src/physical.rs": "4a801d1c4f09985505a45c1b2cf68dfa4ae16dc2a6056611fbe42eae6703ca15",
+  "crates/mcore-engine/src/sine.rs": "eaaf7782a013c0bb340984ecb7b480e97f5c7de5f59892d54cb9d5781985a009",
+  "crates/mcore-language/src/parser.rs": "f8aa969334b0f7753a5b634f36899c1627a8e2d8760a52d77b450a5e44f53ab8",
+  "crates/mcore-scheduler/src/lib.rs": "cffcd7538f7b5b1bf5a18f6b19cbf9b52458c5067af8a01bd70e2455166f33b6",
+  "docs/acoustic-voice.md": null,
+  "docs/p6-acoustic-spec.md": null,
+  "examples/acoustic-strings/mcore.toml": null,
+  "examples/acoustic-strings/score/main.mcore": null,
+  "examples/violin-lab/p6-body/mcore.toml": null,
+  "examples/violin-lab/p6-body/score/main.mcore": null,
+  "tools/check_acoustic_voice.py": null
+}
