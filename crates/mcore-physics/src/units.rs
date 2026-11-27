@@ -49,3 +49,8 @@ mod tests {
         assert_eq!(Meters::new(-0.5).unwrap().get(), -0.5);
     }
 }
+
+quantity!(KilogramsPerMeter);
+quantity!(NewtonMetersSquared);
+quantity!(PerSecond);
+quantity!(SquareMetersPerSecond);

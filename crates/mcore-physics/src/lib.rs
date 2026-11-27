@@ -6,6 +6,7 @@ pub mod duffing;
 pub mod mechanics;
 pub mod oscillator;
 pub mod ports;
+pub mod string;
 pub mod units;
 
 /// Stable diagnostic categories; no silent saturation or divergent state commit.
