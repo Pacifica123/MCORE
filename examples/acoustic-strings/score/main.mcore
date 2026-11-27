@@ -1,0 +1,14 @@
+// 12 EDO for these open strings only; the string layout uses Hz independently.
+tuning t = edo(12, period: 2/1, reference: 196 Hz)
+clock main = tempo(120 bpm) * meter(4/4)
+bus master = master(gain: 1/2, pan: 0)
+instrument violin = builtin.synth(physical_voice: 1, acoustic_body: 1, body_dry: 55, body_coupling: 45, harmonics: 24, brightness: 85, attack_ms: 15, release_ms: 50, harmonic_mix: 85, noise_mix: 10, transient_mix: 5, vibrato_cents: 20, string1_mhz: 196000, string2_mhz: 293665, string3_mhz: 440000, string4_mhz: 659255)
+track strings(clock: main, tuning: t, instrument: violin) -> master {
+    // Four score notes at one onset; lower pair releases before upper pair enters.
+    event g at 0 from "event:roll.g" = note(0, duration: 1, velocity: 1/2, string_id: 1, gate_trim_ms: 440)
+    event d at 0 from "event:roll.d" = note(7, duration: 1, velocity: 1/2, string_id: 2, gate_trim_ms: 440)
+    event a at 0 from "event:roll.a" = note(14, duration: 1, velocity: 1/2, string_id: 3, gate_delay_ms: 60)
+    event e at 0 from "event:roll.e" = note(21, duration: 1, velocity: 1/2, string_id: 4, gate_delay_ms: 60)
+    event f at 1 from "event:phrase.f" = note(23, duration: 1, velocity: 3/5, string_id: 4, gate_trim_ms: 20, vibrato_depth: (0,0,350,0,700,25,1000,15), excitation_curve: (0,40,500,100,1000,65), brightness_curve: (0,25,500,85,1000,55), bow_force: (0,65,1000,85), bow_position: (0,30,1000,55))
+    event h at 2 from "event:phrase.h" = note(25, duration: 1, velocity: 3/5, string_id: 4, articulation: legato, pitch_curve: (0,0,500,27,1000,0), vibrato_rate: (0,4500,1000,6500), noise_curve: (0,100,1000,30))
+}

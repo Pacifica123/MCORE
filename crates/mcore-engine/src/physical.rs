@@ -102,7 +102,9 @@ impl PerformanceAction {
     fn excitation_at(&self, p: f64) -> f64 {
         let mut value = lerp(self.excitation_start, self.excitation_end, p);
         for index in [0, 7, 8] {
-            if self.lanes[index].len != 0 { value *= self.lanes[index].value(p, 100.0) / 100.0; }
+            if self.lanes[index].len != 0 {
+                value *= self.lanes[index].value(p, 100.0) / 100.0;
+            }
         }
         value
     }
@@ -173,7 +175,11 @@ impl PhysicalVoice {
             pitch_hz,
             glide_from: pitch_hz,
             vibrato_phase: (action.elapsed * action.vibrato_omega) % TAU,
-            vibrato_depth: if action.lanes[4].len != 0 { 2f64.powf(action.lanes[4].value(p, 0.0) / 1200.0) - 1.0 } else { lerp(action.vibrato_start, action.vibrato_end, p) },
+            vibrato_depth: if action.lanes[4].len != 0 {
+                2f64.powf(action.lanes[4].value(p, 0.0) / 1200.0) - 1.0
+            } else {
+                lerp(action.vibrato_start, action.vibrato_end, p)
+            },
             excitation: action.excitation_at(p),
             envelope: (action.elapsed / action.attack.max(action.dt)).clamp(0.0, 1.0),
             release_from: 0.0,
@@ -216,7 +222,13 @@ impl PhysicalVoice {
         let k = a.smooth;
         if self.released.is_none() {
             let pitch_offset = a.lanes[3].value(p, 0.0);
-            let target_hz = a.fundamental * lerp(a.pitch_start, a.pitch_end, p) * if pitch_offset == 0.0 { 1.0 } else { 2f64.powf(pitch_offset / 1200.0) };
+            let target_hz = a.fundamental
+                * lerp(a.pitch_start, a.pitch_end, p)
+                * if pitch_offset == 0.0 {
+                    1.0
+                } else {
+                    2f64.powf(pitch_offset / 1200.0)
+                };
             let glide = if self.linked && a.glide > 0.0 {
                 (self.age / a.glide).clamp(0.0, 1.0)
             } else {
@@ -225,19 +237,22 @@ impl PhysicalVoice {
             self.pitch_hz = lerp(self.glide_from, target_hz, glide);
             self.vibrato_depth = lerp(
                 self.vibrato_depth,
-                if a.lanes[4].len != 0 { 2f64.powf(a.lanes[4].value(p, 0.0) / 1200.0) - 1.0 }
-                else { lerp(a.vibrato_start, a.vibrato_end, p) },
+                if a.lanes[4].len != 0 {
+                    2f64.powf(a.lanes[4].value(p, 0.0) / 1200.0) - 1.0
+                } else {
+                    lerp(a.vibrato_start, a.vibrato_end, p)
+                },
                 k,
             );
-            self.excitation = lerp(
-                self.excitation,
-                a.excitation_at(p),
-                k,
-            );
+            self.excitation = lerp(self.excitation, a.excitation_at(p), k);
             self.color_control = lerp(self.color_control, a.lanes[1].value(p, 50.0), k);
             self.noise_control = lerp(self.noise_control, a.lanes[2].value(p, 100.0), k);
             self.position_control = lerp(self.position_control, a.lanes[9].value(p, 0.0), k);
-            self.vibrato_rate = lerp(self.vibrato_rate, a.lanes[5].value(p, a.vibrato_omega * 1000.0 / TAU), k);
+            self.vibrato_rate = lerp(
+                self.vibrato_rate,
+                a.lanes[5].value(p, a.vibrato_omega * 1000.0 / TAU),
+                k,
+            );
             self.envelope = (self.envelope + a.dt / a.attack.max(a.dt)).min(1.0);
         } else if let Some(n) = self.released {
             self.envelope =
@@ -247,7 +262,11 @@ impl PhysicalVoice {
             }
         }
         let frequency = self.pitch_hz * (1.0 + self.vibrato_depth * self.vibrato_phase.sin());
-        let omega = if a.lanes[5].len == 0 { a.vibrato_omega } else { TAU * self.vibrato_rate / 1000.0 };
+        let omega = if a.lanes[5].len == 0 {
+            a.vibrato_omega
+        } else {
+            TAU * self.vibrato_rate / 1000.0
+        };
         self.vibrato_phase = (self.vibrato_phase + omega * a.dt) % TAU;
         let mut harmonic = 0.0;
         // Modes that enter/leave the band are smoothly faded, never abruptly reset.
@@ -267,12 +286,16 @@ impl PhysicalVoice {
             state.weight = lerp(state.weight, weight, k);
             let hz = frequency * state.ratio;
             let limit = ((0.5 / a.dt - hz) / (0.025 / a.dt)).clamp(0.0, 1.0);
-            let tilt = if a.lanes[1].len == 0 { 1.0 } else {
+            let tilt = if a.lanes[1].len == 0 {
+                1.0
+            } else {
                 // Bounded tilt, not frame normalization: high partials change more.
                 let alpha = (self.color_control / 100.0).clamp(0.0, 1.0);
                 lerp(1.0 / state.ratio.max(1.0), 1.0, alpha)
             };
-            let bow = if a.lanes[9].len == 0 { 1.0 } else {
+            let bow = if a.lanes[9].len == 0 {
+                1.0
+            } else {
                 let pos = 0.02 + 0.38 * self.position_control / 100.0;
                 (std::f64::consts::PI * state.ratio * pos).sin().abs()
             };
@@ -284,7 +307,11 @@ impl PhysicalVoice {
         self.noise_frame = self.noise_frame.wrapping_add(1);
         let color = 2.0 * a.noise_color - 1.0;
         let noise = (white - color * prior) / (1.0 + color.abs());
-        let noise = if a.lanes[2].len == 0 { noise } else { noise * (self.noise_control / 100.0) };
+        let noise = if a.lanes[2].len == 0 {
+            noise
+        } else {
+            noise * (self.noise_control / 100.0)
+        };
         let transient = if self.linked || self.released.is_some() {
             0.0
         } else {

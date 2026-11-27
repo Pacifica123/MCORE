@@ -14,11 +14,11 @@ mod value;
 
 pub use document::{
     ArrangementGraph, ArrangementSection, ArrangementTransition, ArrangementTransitionKind,
-    Articulation, AudioAsset, AutomationLane, AutomationPoint, BodyMode, BodyModel, Bus, BusKind, BusSend, Clock,
-    ClockRelation, DocumentError, EXPERIMENTAL_FORMAT_VERSION, EventOrigin, Instrument,
-    InstrumentKind, Meter, NoteEvent, ParameterKind, ParameterTarget, PartialTarget, PerformanceGesture,
-    GestureLane, GesturePoint, GESTURE_LANES,
-    ProjectDocument, ProjectMetadata, Reverb, Timbre, Track,
+    Articulation, AudioAsset, AutomationLane, AutomationPoint, BodyMode, BodyModel, Bus, BusKind,
+    BusSend, Clock, ClockRelation, DocumentError, EXPERIMENTAL_FORMAT_VERSION, EventOrigin,
+    GESTURE_LANES, GestureLane, GesturePoint, Instrument, InstrumentKind, Meter, NoteEvent,
+    ParameterKind, ParameterTarget, PartialTarget, PerformanceGesture, ProjectDocument,
+    ProjectMetadata, Reverb, Timbre, Track,
 };
 pub use id::{
     ArrangementId, AudioAssetId, AutomationId, BusId, ClockId, EventId, IdError, InstrumentId,

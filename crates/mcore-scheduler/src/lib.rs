@@ -155,11 +155,16 @@ impl ScheduledNote {
         };
         let frames = |ms: u16| (i64::from(ms) * i64::from(rate) + 500) / 1000;
         self.gate = PerformanceGate {
-            on_frame: self.start_frame.saturating_add(frames(self.performance.gate_delay_ms)),
+            on_frame: self
+                .start_frame
+                .saturating_add(frames(self.performance.gate_delay_ms)),
             off_frame: off_frame.saturating_sub(frames(self.performance.gate_trim_ms)),
         };
         if self.gate.on_frame >= self.gate.off_frame {
-            return Err(ScheduleError::InvalidGesture { event_id: self.event_id.clone(), reason: "gate delay/trim leaves no sounding frames" });
+            return Err(ScheduleError::InvalidGesture {
+                event_id: self.event_id.clone(),
+                reason: "gate delay/trim leaves no sounding frames",
+            });
         }
         Ok(())
     }
@@ -188,7 +193,9 @@ impl ScheduledNote {
         self.performance
     }
 
-    pub const fn body_index(&self) -> Option<usize> { self.body_index }
+    pub const fn body_index(&self) -> Option<usize> {
+        self.body_index
+    }
 
     pub const fn legato_from(&self) -> Option<usize> {
         self.legato_from
@@ -237,7 +244,9 @@ impl ExecutionSnapshot {
         self.block_frames
     }
 
-    pub fn bodies(&self) -> &[InstrumentBody] { &self.bodies }
+    pub fn bodies(&self) -> &[InstrumentBody] {
+        &self.bodies
+    }
 
     pub fn notes(&self) -> &[ScheduledNote] {
         &self.notes
@@ -614,16 +623,22 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
                 legato_from: None,
                 legato_to: None,
                 body_index: None,
-                gate: PerformanceGate { on_frame: start_frame, off_frame: end_frame },
+                gate: PerformanceGate {
+                    on_frame: start_frame,
+                    off_frame: end_frame,
+                },
             });
         }
     }
 
     let resolved = arrangement::resolve(document, &clocks, scheduled, route)?;
     let mut scheduled = resolved.notes;
-    for note in &mut scheduled { note.prepare_gate(sample_rate.get())?; }
+    for note in &mut scheduled {
+        note.prepare_gate(sample_rate.get())?;
+    }
     scheduled.sort_by(|left, right| {
-        left.gate.on_frame
+        left.gate
+            .on_frame
             .cmp(&right.gate.on_frame)
             .then_with(|| left.track_id.cmp(&right.track_id))
             .then_with(|| left.event_id.cmp(&right.event_id))
@@ -634,14 +649,26 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
     for note in &mut scheduled {
         if let InstrumentKind::Synth(t) = note.instrument_kind {
             if t.acoustic_body.enabled {
-                if t.acoustic_body.modes.iter().any(|mode| mode.signed_gain != 0 && f64::from(mode.frequency_hz) >= f64::from(sample_rate.get()) / 2.0) {
-                    return Err(ScheduleError::InvalidBodyMode { event_id: note.event_id.clone(), sample_rate: sample_rate.get() });
+                if t.acoustic_body.modes.iter().any(|mode| {
+                    mode.signed_gain != 0
+                        && f64::from(mode.frequency_hz) >= f64::from(sample_rate.get()) / 2.0
+                }) {
+                    return Err(ScheduleError::InvalidBodyMode {
+                        event_id: note.event_id.clone(),
+                        sample_rate: sample_rate.get(),
+                    });
                 }
-                let index = bodies.iter().position(|b| b.instrument_id == note.instrument_id && b.bus_index == note.output_bus_index);
+                let index = bodies.iter().position(|b| {
+                    b.instrument_id == note.instrument_id && b.bus_index == note.output_bus_index
+                });
                 note.body_index = Some(match index {
                     Some(i) => i,
                     None => {
-                        bodies.push(InstrumentBody { instrument_id: note.instrument_id.clone(), bus_index: note.output_bus_index, model: t.acoustic_body });
+                        bodies.push(InstrumentBody {
+                            instrument_id: note.instrument_id.clone(),
+                            bus_index: note.output_bus_index,
+                            model: t.acoustic_body,
+                        });
                         bodies.len() - 1
                     }
                 });
@@ -715,12 +742,23 @@ fn prepare_legato(notes: &mut [ScheduledNote]) {
 fn prepare_strings(notes: &mut [ScheduledNote], rate: u32) -> Result<(), ScheduleError> {
     let mut contacts = HashMap::<(InstrumentId, usize), [Option<usize>; 4]>::new();
     for i in 0..notes.len() {
-        let InstrumentKind::Synth(t) = notes[i].instrument_kind else { continue; };
+        let InstrumentKind::Synth(t) = notes[i].instrument_kind else {
+            continue;
+        };
         let id = notes[i].performance.string_id;
         let enabled = t.strings_mhz != [0; 4];
-        if !enabled && id == 0 { continue; }
-        let fail = |reason| ScheduleError::InvalidGesture { event_id: notes[i].event_id.clone(), reason };
-        if !enabled || id == 0 { return Err(fail("physical string layout requires string_id 1..=4 on every note")); }
+        if !enabled && id == 0 {
+            continue;
+        }
+        let fail = |reason| ScheduleError::InvalidGesture {
+            event_id: notes[i].event_id.clone(),
+            reason,
+        };
+        if !enabled || id == 0 {
+            return Err(fail(
+                "physical string layout requires string_id 1..=4 on every note",
+            ));
+        }
         let string = usize::from(id - 1);
         let open = f64::from(t.strings_mhz[string]) / 1000.0;
         if notes[i].frequency_hz < open * 2f64.powf(-0.1 / 1200.0) {
@@ -733,11 +771,17 @@ fn prepare_strings(notes: &mut [ScheduledNote], rate: u32) -> Result<(), Schedul
         for (j, previous) in strings.iter().enumerate() {
             active[j] = previous.is_some_and(|p| notes[p].gate.off_frame > current);
         }
-        if active[string] { return Err(fail("two simultaneous pitches on one physical string")); }
+        if active[string] {
+            return Err(fail("two simultaneous pitches on one physical string"));
+        }
         active[string] = true;
         let count = active.iter().filter(|a| **a).count();
         let adjacent = active.windows(2).any(|p| p[0] && p[1]);
-        if count > 2 || (count == 2 && !adjacent) { return Err(fail("bow contact requires at most two adjacent strings; use gate_delay_ms/gate_trim_ms for rolls")); }
+        if count > 2 || (count == 2 && !adjacent) {
+            return Err(fail(
+                "bow contact requires at most two adjacent strings; use gate_delay_ms/gate_trim_ms for rolls",
+            ));
+        }
         if let Some(p) = strings[string] {
             if notes[i].articulation() == mcore_domain::Articulation::Legato
                 && notes[p].articulation() != mcore_domain::Articulation::Staccato
@@ -749,7 +793,9 @@ fn prepare_strings(notes: &mut [ScheduledNote], rate: u32) -> Result<(), Schedul
             }
         }
         // Open strings cannot use finger vibrato by default. Explicit curves are retained.
-        if (notes[i].frequency_hz / open).log2().abs() * 1200.0 <= 0.1 && notes[i].performance.lanes[4].len == 0 {
+        if (notes[i].frequency_hz / open).log2().abs() * 1200.0 <= 0.1
+            && notes[i].performance.lanes[4].len == 0
+        {
             let lane = &mut notes[i].performance.lanes[4];
             lane.len = 2;
             lane.points[1].position = 1000;
@@ -771,8 +817,14 @@ fn stereo_gains(velocity: UnitValue, pan: BipolarValue) -> (f32, f32) {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScheduleError {
     InvalidDocument(DocumentError),
-    InvalidBodyMode { event_id: EventId, sample_rate: u32 },
-    InvalidGesture { event_id: EventId, reason: &'static str },
+    InvalidBodyMode {
+        event_id: EventId,
+        sample_rate: u32,
+    },
+    InvalidGesture {
+        event_id: EventId,
+        reason: &'static str,
+    },
     TooManyEvents,
     ZeroBlockSize,
     MissingClock(String),
@@ -847,8 +899,16 @@ impl fmt::Display for ScheduleError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidDocument(error) => write!(formatter, "invalid document: {error}"),
-            Self::InvalidBodyMode { event_id, sample_rate } => write!(formatter, "body mode at or above Nyquist for {event_id} at {sample_rate} Hz"),
-            Self::InvalidGesture { event_id, reason } => write!(formatter, "invalid gesture for {event_id}: {reason}"),
+            Self::InvalidBodyMode {
+                event_id,
+                sample_rate,
+            } => write!(
+                formatter,
+                "body mode at or above Nyquist for {event_id} at {sample_rate} Hz"
+            ),
+            Self::InvalidGesture { event_id, reason } => {
+                write!(formatter, "invalid gesture for {event_id}: {reason}")
+            }
             Self::TooManyEvents => write!(formatter, "event count exceeds addressable memory"),
             Self::ZeroBlockSize => write!(formatter, "scheduler block size must be positive"),
             Self::MissingClock(id) => write!(formatter, "cannot schedule missing clock {id:?}"),

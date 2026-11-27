@@ -41,6 +41,8 @@ jobs:
         run: python3 tools/check_expressive_synthesis.py
       - name: Physical voice native regression
         run: python3 tools/check_physical_voice.py
+      - name: Acoustic body and gesture native regression
+        run: python3 -B tools/check_acoustic_voice.py
       - name: Check violin lab scores
         run: |
           cargo run --quiet -p mcore-cli -- check examples/violin-lab/p4

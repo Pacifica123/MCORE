@@ -766,12 +766,22 @@ fn strip_namespace(value: &str, prefix: &str) -> String {
 
 fn performance_source(gesture: mcore_domain::PerformanceGesture) -> String {
     let mut out = String::new();
-    for (name, value) in [("string_id", u16::from(gesture.string_id)), ("gate_delay_ms", gesture.gate_delay_ms), ("gate_trim_ms", gesture.gate_trim_ms)] {
-        if value != 0 { out.push_str(&format!(", {name}: {value}")); }
+    for (name, value) in [
+        ("string_id", u16::from(gesture.string_id)),
+        ("gate_delay_ms", gesture.gate_delay_ms),
+        ("gate_trim_ms", gesture.gate_trim_ms),
+    ] {
+        if value != 0 {
+            out.push_str(&format!(", {name}: {value}"));
+        }
     }
     for ((name, _, _), lane) in mcore_domain::GESTURE_LANES.iter().zip(gesture.lanes) {
         if lane.len != 0 {
-            let points = lane.points[..usize::from(lane.len)].iter().map(|p| format!("{}, {}", p.position, p.value)).collect::<Vec<_>>().join(", ");
+            let points = lane.points[..usize::from(lane.len)]
+                .iter()
+                .map(|p| format!("{}, {}", p.position, p.value))
+                .collect::<Vec<_>>()
+                .join(", ");
             out.push_str(&format!(", {name}: ({points})"));
         }
     }
@@ -1079,7 +1089,7 @@ mod tests {
             .replace("builtin.sine()", "builtin.synth(physical_voice: 1)")
             .replace(
                 "duration: 1 / 2",
-                "duration: 1 / 2, pressure_start: 28, pressure_end: 83, articulation: legato",
+                "duration: 1 / 2, pressure_start: 28, pressure_end: 83, articulation: legato, gate_delay_ms: 10, vibrato_depth: (0, 0, 500, 15, 1000, 10)",
             );
         fs::write(path, source).expect("write performance fixture");
         let mut app = Application::open(fixture.root()).expect("open");

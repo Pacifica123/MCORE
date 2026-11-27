@@ -147,33 +147,60 @@ pub struct BodyModel {
 
 impl Default for BodyModel {
     fn default() -> Self {
-        Self { enabled: false, dry_pct: 25, coupling_pct: 75, modes: [BodyMode::default(); 32] }
+        Self {
+            enabled: false,
+            dry_pct: 25,
+            coupling_pct: 75,
+            modes: [BodyMode::default(); 32],
+        }
     }
 }
 
 impl BodyModel {
     /// Heuristic radiation modes, NOT a measured violin FRF.
     pub fn synthetic_violin() -> Self {
-        let mut model = Self { enabled: true, ..Self::default() };
+        let mut model = Self {
+            enabled: true,
+            ..Self::default()
+        };
         let modes = [
-            (280, 160, 300), (460, 105, -180), (535, 140, 250), (610, 90, 120),
-            (720, 90, -120), (850, 75, 160), (1010, 65, 140), (1220, 55, -130),
-            (1450, 48, 120), (1710, 42, 130), (1980, 38, -140), (2230, 32, 210),
-            (2540, 28, 260), (2860, 24, -220), (3210, 22, 160), (3900, 18, 100),
+            (280, 160, 300),
+            (460, 105, -180),
+            (535, 140, 250),
+            (610, 90, 120),
+            (720, 90, -120),
+            (850, 75, 160),
+            (1010, 65, 140),
+            (1220, 55, -130),
+            (1450, 48, 120),
+            (1710, 42, 130),
+            (1980, 38, -140),
+            (2230, 32, 210),
+            (2540, 28, 260),
+            (2860, 24, -220),
+            (3210, 22, 160),
+            (3900, 18, 100),
         ];
         for (slot, (frequency_hz, t60_ms, signed_gain)) in model.modes.iter_mut().zip(modes) {
-            *slot = BodyMode { frequency_hz, t60_ms, signed_gain };
+            *slot = BodyMode {
+                frequency_hz,
+                t60_ms,
+                signed_gain,
+            };
         }
         model
     }
 
     pub fn is_valid(self) -> bool {
-        self.dry_pct <= 100 && self.coupling_pct <= 100
+        self.dry_pct <= 100
+            && self.coupling_pct <= 100
             && u16::from(self.dry_pct) + u16::from(self.coupling_pct) <= 100
-            && self.modes.iter().all(|m| *m == BodyMode::default()
-                || ((20..=20000).contains(&m.frequency_hz)
-                    && (1..=5000).contains(&m.t60_ms)
-                    && (-1000..=1000).contains(&m.signed_gain)))
+            && self.modes.iter().all(|m| {
+                *m == BodyMode::default()
+                    || ((20..=20000).contains(&m.frequency_hz)
+                        && (1..=5000).contains(&m.t60_ms)
+                        && (-1000..=1000).contains(&m.signed_gain))
+            })
             && (!self.enabled || self.modes.iter().any(|m| m.signed_gain != 0))
     }
 }
@@ -278,13 +305,18 @@ impl Default for Timbre {
 
 impl Timbre {
     pub fn is_valid(self) -> bool {
-        (self.strings_mhz == [0; 4] || (self.physical_voice
-            && self.strings_mhz.iter().all(|hz| (20000..=20000000).contains(hz))
-            && self.strings_mhz.windows(2).all(|p| p[0] < p[1])))
+        (self.strings_mhz == [0; 4]
+            || (self.physical_voice
+                && self
+                    .strings_mhz
+                    .iter()
+                    .all(|hz| (20000..=20000000).contains(hz))
+                && self.strings_mhz.windows(2).all(|p| p[0] < p[1])))
             && self.acoustic_body.is_valid()
             && (!self.acoustic_body.enabled || (self.physical_voice && self.resonance_mix == 0))
             && self.partials.iter().flatten().all(|p| {
-                (-1000..=1000).contains(&p.start) && (-1000..=1000).contains(&p.end)
+                (-1000..=1000).contains(&p.start)
+                    && (-1000..=1000).contains(&p.end)
                     && (-6284..=6284).contains(&p.phase_mrad)
             })
             && (1..=32).contains(&self.harmonics)
@@ -698,31 +730,46 @@ pub struct GestureLane {
 }
 
 pub const GESTURE_LANES: [(&str, i16, i16); 10] = [
-    ("excitation_curve", 0, 100), ("brightness_curve", 0, 100),
-    ("noise_curve", 0, 100), ("pitch_curve", -1200, 1200),
-    ("vibrato_depth", 0, 100), ("vibrato_rate", 100, 20000),
-    ("attack_curve", 0, 100), ("bow_speed", 0, 100),
-    ("bow_force", 0, 100), ("bow_position", 0, 100),
+    ("excitation_curve", 0, 100),
+    ("brightness_curve", 0, 100),
+    ("noise_curve", 0, 100),
+    ("pitch_curve", -1200, 1200),
+    ("vibrato_depth", 0, 100),
+    ("vibrato_rate", 100, 20000),
+    ("attack_curve", 0, 100),
+    ("bow_speed", 0, 100),
+    ("bow_force", 0, 100),
+    ("bow_position", 0, 100),
 ];
 
 impl GestureLane {
     pub fn valid(self, min: i16, max: i16) -> bool {
         let len = usize::from(self.len);
-        if len == 0 { return true; }
-        if !(2..=8).contains(&len) { return false; }
+        if len == 0 {
+            return true;
+        }
+        if !(2..=8).contains(&len) {
+            return false;
+        }
         let points = &self.points[..len];
-        points[0].position == 0 && points[len - 1].position == 1000
+        points[0].position == 0
+            && points[len - 1].position == 1000
             && points.iter().all(|p| (min..=max).contains(&p.value))
-            && points.windows(2).all(|pair| pair[0].position < pair[1].position)
+            && points
+                .windows(2)
+                .all(|pair| pair[0].position < pair[1].position)
     }
 
     pub fn value(&self, progress: f64, default: f64) -> f64 {
-        if self.len == 0 { return default; }
+        if self.len == 0 {
+            return default;
+        }
         let points = &self.points[..usize::from(self.len).min(8)];
         let position = progress.clamp(0.0, 1.0) * 1000.0;
         for pair in points.windows(2) {
             if position <= f64::from(pair[1].position) {
-                let t = (position - f64::from(pair[0].position)) / f64::from(pair[1].position - pair[0].position);
+                let t = (position - f64::from(pair[0].position))
+                    / f64::from(pair[1].position - pair[0].position);
                 return f64::from(pair[0].value) + t * f64::from(pair[1].value - pair[0].value);
             }
         }
@@ -752,18 +799,33 @@ impl PerformanceGesture {
         string_id: 0,
         gate_delay_ms: 0,
         gate_trim_ms: 0,
-        lanes: [GestureLane { len: 0, points: [GesturePoint { position: 0, value: 0 }; 8] }; 10],
+        lanes: [GestureLane {
+            len: 0,
+            points: [GesturePoint {
+                position: 0,
+                value: 0,
+            }; 8],
+        }; 10],
     };
 
     pub fn has_extended_controls(self) -> bool {
-        self.string_id != 0 || self.gate_delay_ms != 0 || self.gate_trim_ms != 0
+        self.string_id != 0
+            || self.gate_delay_ms != 0
+            || self.gate_trim_ms != 0
             || self.lanes.iter().any(|lane| lane.len != 0)
     }
 
     pub fn valid(self) -> bool {
-        self.pressure_start <= 100 && self.pressure_end <= 100 && self.string_id <= 4
-            && self.gate_delay_ms <= 2000 && self.gate_trim_ms <= 2000
-            && self.lanes.iter().zip(GESTURE_LANES).all(|(lane, (_, min, max))| lane.valid(min, max))
+        self.pressure_start <= 100
+            && self.pressure_end <= 100
+            && self.string_id <= 4
+            && self.gate_delay_ms <= 2000
+            && self.gate_trim_ms <= 2000
+            && self
+                .lanes
+                .iter()
+                .zip(GESTURE_LANES)
+                .all(|(lane, (_, min, max))| lane.valid(min, max))
     }
 }
 
@@ -1304,7 +1366,9 @@ impl ProjectDocument {
             for note in track.notes() {
                 let gesture = note.performance();
                 if !gesture.valid()
-                    || ((gesture.pressure_start != 100 || gesture.pressure_end != 100 || gesture.has_extended_controls())
+                    || ((gesture.pressure_start != 100
+                        || gesture.pressure_end != 100
+                        || gesture.has_extended_controls())
                         && !matches!(instrument_kinds.get(track.instrument().as_str()),
                             Some(InstrumentKind::Synth(t)) if t.physical_voice))
                 {

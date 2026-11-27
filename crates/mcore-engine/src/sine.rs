@@ -245,10 +245,20 @@ impl ModalVoice {
                 weight
             };
             let explicit = t.partials[usize::from(harmonic - 1)];
-            let weight = explicit.map_or_else(|| weight_at(t.brightness, v.pitch_start, 100), |p| f64::from(p.start) / 1000.0);
-            let weight_end = explicit.map_or_else(|| weight_at(
-                t.brightness_end.unwrap_or(t.brightness), v.pitch_end, t.body_end,
-            ), |p| f64::from(p.end) / 1000.0);
+            let weight = explicit.map_or_else(
+                || weight_at(t.brightness, v.pitch_start, 100),
+                |p| f64::from(p.start) / 1000.0,
+            );
+            let weight_end = explicit.map_or_else(
+                || {
+                    weight_at(
+                        t.brightness_end.unwrap_or(t.brightness),
+                        v.pitch_end,
+                        t.body_end,
+                    )
+                },
+                |p| f64::from(p.end) / 1000.0,
+            );
             let damping = if t.decay_ms == 0 {
                 0.0
             } else {
@@ -259,8 +269,13 @@ impl ModalVoice {
                 weight,
                 weight_end,
                 damping,
-                phase_offset: explicit.map_or_else(|| variation(seed, 10 + u64::from(harmonic))
-                    * TAU * f64::from(t.phase_spread) / 100.0, |p| f64::from(p.phase_mrad) / 1000.0),
+                phase_offset: explicit.map_or_else(
+                    || {
+                        variation(seed, 10 + u64::from(harmonic)) * TAU * f64::from(t.phase_spread)
+                            / 100.0
+                    },
+                    |p| f64::from(p.phase_mrad) / 1000.0,
+                ),
                 previous_weight: 0.0,
             };
             v.count += 1;
@@ -473,7 +488,11 @@ impl SineEngine {
         let block_frames = snapshot.block_frames();
         let spatial_sources = snapshot.spatial().sources().len();
         let output_channels = snapshot.spatial().output_channels();
-        let bodies = snapshot.bodies().iter().map(|b| BodyRuntime::new(b, f64::from(snapshot.sample_rate().get()))).collect();
+        let bodies = snapshot
+            .bodies()
+            .iter()
+            .map(|b| BodyRuntime::new(b, f64::from(snapshot.sample_rate().get())))
+            .collect();
         let mut engine = Self {
             snapshot,
             bodies,
@@ -548,7 +567,9 @@ impl SineEngine {
         }
         let previous = std::mem::replace(&mut self.snapshot, snapshot);
         self.voices.fill(Voice::default());
-        for body in &mut self.bodies { body.reset(); }
+        for body in &mut self.bodies {
+            body.reset();
+        }
         self.next_note = 0;
         self.mixer.reset(self.snapshot.mixer());
         self.plugins.reset();
@@ -785,9 +806,12 @@ impl SineEngine {
                         }
                     }
                 };
-                let input = if let Some(index) = self.snapshot.notes()[voice.note_index].body_index() {
-                    self.bodies[index].input(input)
-                } else { input };
+                let input =
+                    if let Some(index) = self.snapshot.notes()[voice.note_index].body_index() {
+                        self.bodies[index].input(input)
+                    } else {
+                        input
+                    };
                 self.mixer.add_input(voice.bus_index, input);
             }
             for body in &mut self.bodies {
@@ -873,7 +897,9 @@ impl SineEngine {
 
     pub fn reset(&mut self) {
         self.voices.fill(Voice::default());
-        for body in &mut self.bodies { body.reset(); }
+        for body in &mut self.bodies {
+            body.reset();
+        }
         self.next_note = 0;
         self.frame = 0;
         self.stolen_voices = 0;
@@ -888,7 +914,10 @@ impl SineEngine {
 
     fn prepare_current_frame(&mut self) {
         while self.next_note < self.snapshot.notes().len()
-            && self.snapshot.notes()[self.next_note].performance_gate().on_frame < self.frame
+            && self.snapshot.notes()[self.next_note]
+                .performance_gate()
+                .on_frame
+                < self.frame
         {
             let note_index = self.next_note;
             let note = &self.snapshot.notes()[note_index];
@@ -905,7 +934,8 @@ impl SineEngine {
             if !voice.active {
                 continue;
             }
-            let next_start = self.snapshot.notes()[voice.note_index].legato_to()
+            let next_start = self.snapshot.notes()[voice.note_index]
+                .legato_to()
                 .map(|index| self.snapshot.notes()[index].performance_gate().on_frame);
             let continues_now = next_start == Some(frame);
             if continues_now {
@@ -926,10 +956,17 @@ impl SineEngine {
     fn trigger_ready(&mut self, frame: i64) -> u64 {
         let mut started = 0;
         while self.next_note < self.snapshot.notes().len()
-            && self.snapshot.notes()[self.next_note].performance_gate().on_frame <= frame
+            && self.snapshot.notes()[self.next_note]
+                .performance_gate()
+                .on_frame
+                <= frame
         {
             let note_index = self.next_note;
-            if self.snapshot.notes()[note_index].performance_gate().off_frame > frame {
+            if self.snapshot.notes()[note_index]
+                .performance_gate()
+                .off_frame
+                > frame
+            {
                 self.activate(note_index, frame);
                 started += 1;
             }
@@ -992,7 +1029,9 @@ impl SineEngine {
                     elapsed_frames,
                     if note.performance().has_extended_controls() {
                         (gate_frame - note.performance_gate().on_frame) as f64
-                    } else { (note.end_frame() - note.start_frame()) as f64 },
+                    } else {
+                        (note.end_frame() - note.start_frame()) as f64
+                    },
                     f64::from(left_gain.hypot(right_gain)).min(1.0),
                     seed,
                     note.articulation(),
@@ -1009,7 +1048,8 @@ impl SineEngine {
                     };
                     end_frame = gate_frame.saturating_add(physical.tail_frames());
                     if let Some(index) = note.legato_to() {
-                        end_frame = end_frame.max(self.snapshot.notes()[index].performance_gate().on_frame);
+                        end_frame =
+                            end_frame.max(self.snapshot.notes()[index].performance_gate().on_frame);
                     }
                     VoiceSource::Physical(physical)
                 } else {
@@ -1064,8 +1104,12 @@ impl SineEngine {
             .iter()
             .enumerate()
             .min_by_key(|(index, voice)| {
-                let reserved = voice.gate_frame <= self.frame && self.snapshot.notes()[voice.note_index].legato_to()
-                    .is_some_and(|next| self.snapshot.notes()[next].performance_gate().on_frame >= self.frame);
+                let reserved = voice.gate_frame <= self.frame
+                    && self.snapshot.notes()[voice.note_index]
+                        .legato_to()
+                        .is_some_and(|next| {
+                            self.snapshot.notes()[next].performance_gate().on_frame >= self.frame
+                        });
                 let held = voice.gate_frame > self.frame;
                 (reserved, held, voice.end_frame, voice.note_index, *index)
             })
@@ -1124,7 +1168,10 @@ impl fmt::Display for SnapshotSwapError {
                 formatter,
                 "cannot replace the prepared plugin graph inside the audio callback; restart the realtime session"
             ),
-            Self::BodyLayoutMismatch => write!(formatter, "acoustic body layout changed; restart realtime session"),
+            Self::BodyLayoutMismatch => write!(
+                formatter,
+                "acoustic body layout changed; restart realtime session"
+            ),
             Self::SpatialSceneMismatch => write!(
                 formatter,
                 "cannot replace the prepared spatial scene inside the audio callback; restart the realtime session"
@@ -1193,7 +1240,10 @@ impl fmt::Display for ProcessError {
                 formatter,
                 "realtime plugin graph changed; restart the session to rebuild isolated hosts"
             ),
-            Self::SnapshotBodyLayoutMismatch => write!(formatter, "acoustic body layout changed; restart realtime session"),
+            Self::SnapshotBodyLayoutMismatch => write!(
+                formatter,
+                "acoustic body layout changed; restart realtime session"
+            ),
             Self::SnapshotSpatialSceneMismatch => write!(
                 formatter,
                 "realtime spatial scene changed; restart the session to rebuild output geometry"
@@ -1345,6 +1395,60 @@ mod tests {
         )
         .expect("valid schedule");
         SineEngine::new(Arc::new(snapshot), maximum_voices).expect("valid engine")
+    }
+
+    #[test]
+    fn acoustic_profile() {
+        use mcore_domain::{BodyModel, Timbre};
+        use mcore_scheduler::prepare_snapshot_with_block;
+        use std::time::Instant;
+        let mut document = overlapping_document();
+        let id = document.instruments[0].id().clone();
+        document.instruments[0] = Instrument::new(
+            id,
+            InstrumentKind::Synth(Timbre {
+                physical_voice: true,
+                acoustic_body: BodyModel::synthetic_violin(),
+                harmonics: 24,
+                release_ms: 80,
+                ..Timbre::default()
+            }),
+        );
+        for rate in [44_100, 48_000, 96_000] {
+            for block in [64, 256, 1024] {
+                let snapshot =
+                    prepare_snapshot_with_block(&document, SampleRate::new(rate).unwrap(), block)
+                        .unwrap();
+                assert_eq!(snapshot.bodies().len(), 1);
+                assert!(
+                    snapshot
+                        .notes()
+                        .iter()
+                        .all(|note| note.body_index() == Some(0))
+                );
+                let mut engine = SineEngine::new(Arc::new(snapshot), 64).unwrap();
+                let mut output = vec![0.0; block * 2];
+                let mut samples = Vec::new();
+                let mut started = 0;
+                for _ in 0..(rate as usize / block) {
+                    let before = Instant::now();
+                    let report = engine.process_interleaved(&mut output).unwrap();
+                    samples.push(before.elapsed().as_nanos());
+                    started += report.started_notes;
+                    assert_eq!(report.stolen_voices, 0);
+                    assert!(output.iter().all(|x| x.is_finite() && x.abs() <= 1.0));
+                }
+                assert_eq!(started, 3);
+                samples.sort_unstable();
+                let percentile = |p: usize| samples[(samples.len() - 1) * p / 100];
+                println!(
+                    "P6 DSP rate={rate} block={block} peak_polyphony=3 voices=64 p50_ns={} p95_ns={} p99_ns={}",
+                    percentile(50),
+                    percentile(95),
+                    percentile(99)
+                );
+            }
+        }
     }
 
     #[test]
