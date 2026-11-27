@@ -129,8 +129,67 @@ impl Clock {
     }
 }
 
+/// Fixed-point acoustic parameters: Hz, milliseconds, signed gain in permille.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BodyMode {
+    pub frequency_hz: u32,
+    pub t60_ms: u32,
+    pub signed_gain: i16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BodyModel {
+    pub enabled: bool,
+    pub dry_pct: u8,
+    pub coupling_pct: u8,
+    pub modes: [BodyMode; 32],
+}
+
+impl Default for BodyModel {
+    fn default() -> Self {
+        Self { enabled: false, dry_pct: 25, coupling_pct: 75, modes: [BodyMode::default(); 32] }
+    }
+}
+
+impl BodyModel {
+    /// Heuristic radiation modes, NOT a measured violin FRF.
+    pub fn synthetic_violin() -> Self {
+        let mut model = Self { enabled: true, ..Self::default() };
+        let modes = [
+            (280, 160, 300), (460, 105, -180), (535, 140, 250), (610, 90, 120),
+            (720, 90, -120), (850, 75, 160), (1010, 65, 140), (1220, 55, -130),
+            (1450, 48, 120), (1710, 42, 130), (1980, 38, -140), (2230, 32, 210),
+            (2540, 28, 260), (2860, 24, -220), (3210, 22, 160), (3900, 18, 100),
+        ];
+        for (slot, (frequency_hz, t60_ms, signed_gain)) in model.modes.iter_mut().zip(modes) {
+            *slot = BodyMode { frequency_hz, t60_ms, signed_gain };
+        }
+        model
+    }
+
+    pub fn is_valid(self) -> bool {
+        self.dry_pct <= 100 && self.coupling_pct <= 100
+            && u16::from(self.dry_pct) + u16::from(self.coupling_pct) <= 100
+            && self.modes.iter().all(|m| *m == BodyMode::default()
+                || ((20..=20000).contains(&m.frequency_hz)
+                    && (1..=5000).contains(&m.t60_ms)
+                    && (-1000..=1000).contains(&m.signed_gain)))
+            && (!self.enabled || self.modes.iter().any(|m| m.signed_gain != 0))
+    }
+}
+
+/// Source coefficients: signed endpoint amplitudes in permille, phase in milliradians.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PartialTarget {
+    pub start: i16,
+    pub end: i16,
+    pub phase_mrad: i16,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Timbre {
+    pub acoustic_body: BodyModel,
+    pub partials: [Option<PartialTarget>; 32],
     pub harmonics: u8,
     pub body_hz: u32,
     pub brightness: u8,
@@ -172,6 +231,8 @@ pub struct Timbre {
 impl Default for Timbre {
     fn default() -> Self {
         Self {
+            acoustic_body: BodyModel::default(),
+            partials: [None; 32],
             harmonics: 8,
             body_hz: 0,
             brightness: 60,
@@ -214,7 +275,13 @@ impl Default for Timbre {
 
 impl Timbre {
     pub fn is_valid(self) -> bool {
-        (1..=32).contains(&self.harmonics)
+        self.acoustic_body.is_valid()
+            && (!self.acoustic_body.enabled || (self.physical_voice && self.resonance_mix == 0))
+            && self.partials.iter().flatten().all(|p| {
+                (-1000..=1000).contains(&p.start) && (-1000..=1000).contains(&p.end)
+                    && (-6284..=6284).contains(&p.phase_mrad)
+            })
+            && (1..=32).contains(&self.harmonics)
             && self.body_hz <= 20000
             && self.brightness <= 100
             && self.brightness_end.is_none_or(|n| n <= 100)

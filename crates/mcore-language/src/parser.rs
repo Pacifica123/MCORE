@@ -245,6 +245,7 @@ impl Parser<'_> {
     fn parse_timbre(&mut self) -> Option<mcore_domain::Timbre> {
         let mut t = mcore_domain::Timbre::default();
         let mut seen = std::collections::HashSet::new();
+        let mut preset = false;
         while !self.at(SyntaxTokenKind::RightParenthesis) {
             let key = self.expect_name("expected timbre parameter")?;
             self.expect(
@@ -253,6 +254,33 @@ impl Parser<'_> {
             )?;
             if !seen.insert(key.text.clone()) {
                 self.error(key.span, "MCL102", "duplicate timbre parameter");
+            }
+            let indexed = |prefix: &str| key.text.strip_prefix(prefix)
+                .filter(|s| !s.starts_with('0')).and_then(|s| s.parse::<usize>().ok())
+                .and_then(|i| i.checked_sub(1)).filter(|i| *i < 32);
+            if let Some(i) = indexed("mode").or_else(|| indexed("partial")) {
+                self.expect(SyntaxTokenKind::LeftParenthesis, "expected '(a,b,c)'")?;
+                let (a, _) = self.parse_signed_integer()?;
+                self.expect(SyntaxTokenKind::Comma, "expected ','")?;
+                let (b, _) = self.parse_signed_integer()?;
+                self.expect(SyntaxTokenKind::Comma, "expected ','")?;
+                let (c, _) = self.parse_signed_integer()?;
+                self.expect(SyntaxTokenKind::RightParenthesis, "expected ')'")?;
+                if key.text.starts_with("mode") {
+                    if (20..=20000).contains(&a) && (1..=5000).contains(&b) && (-1000..=1000).contains(&c) {
+                        t.acoustic_body.enabled = true;
+                        t.acoustic_body.modes[i] = mcore_domain::BodyMode { frequency_hz: a as u32, t60_ms: b as u32, signed_gain: c as i16 };
+                    } else {
+                        self.error(key.span, "MCL103", "mode requires (20..=20000 Hz, 1..=5000 ms, -1000..=1000 gain permille)");
+                    }
+                } else if (-1000..=1000).contains(&a) && (-1000..=1000).contains(&b) && (-6284..=6284).contains(&c) {
+                    t.partials[i] = Some(mcore_domain::PartialTarget { start: a as i16, end: b as i16, phase_mrad: c as i16 });
+                } else {
+                    self.error(key.span, "MCL103", "partial requires (-1000..=1000 start/end permille, -6284..=6284 phase mrad)");
+                }
+                if !self.at(SyntaxTokenKind::Comma) { break; }
+                self.bump();
+                continue;
             }
             let (value, span) = self.parse_signed_integer()?;
             if matches!(key.text.as_str(), "pitch_start_cents" | "pitch_end_cents") {
@@ -277,6 +305,9 @@ impl Parser<'_> {
                 }
             };
             match key.text.as_str() {
+                "acoustic_body" if n <= 1 => preset = n == 1,
+                "body_dry" if n <= 100 => t.acoustic_body.dry_pct = n as u8,
+                "body_coupling" if n <= 100 => t.acoustic_body.coupling_pct = n as u8,
                 "harmonics" if (1..=32).contains(&n) => t.harmonics = n as u8,
                 "body_hz" if n <= 20000 => t.body_hz = n,
                 "brightness" if n <= 100 => t.brightness = n as u8,
@@ -321,6 +352,13 @@ impl Parser<'_> {
                 break;
             }
             self.bump();
+        }
+        if preset {
+            let defaults = mcore_domain::BodyModel::synthetic_violin();
+            t.acoustic_body.enabled = true;
+            for (i, mode) in t.acoustic_body.modes.iter_mut().enumerate() {
+                if *mode == mcore_domain::BodyMode::default() { *mode = defaults.modes[i]; }
+            }
         }
         Some(t)
     }

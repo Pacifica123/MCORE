@@ -99,6 +99,7 @@ pub struct ScheduledNote {
     performance: mcore_domain::PerformanceGesture,
     legato_from: Option<usize>,
     legato_to: Option<usize>,
+    body_index: Option<usize>,
 }
 
 impl ScheduledNote {
@@ -177,6 +178,8 @@ impl ScheduledNote {
         self.performance
     }
 
+    pub const fn body_index(&self) -> Option<usize> { self.body_index }
+
     pub const fn legato_from(&self) -> Option<usize> {
         self.legato_from
     }
@@ -190,8 +193,18 @@ impl ScheduledNote {
     }
 }
 
+/// An instrument instance is identified by instrument ID and output bus.
+/// Separate instrument declarations give independent body state.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InstrumentBody {
+    pub instrument_id: InstrumentId,
+    pub bus_index: usize,
+    pub model: mcore_domain::BodyModel,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExecutionSnapshot {
+    bodies: Vec<InstrumentBody>,
     sample_rate: SampleRate,
     block_frames: usize,
     notes: Vec<ScheduledNote>,
@@ -213,6 +226,8 @@ impl ExecutionSnapshot {
     pub const fn block_frames(&self) -> usize {
         self.block_frames
     }
+
+    pub fn bodies(&self) -> &[InstrumentBody] { &self.bodies }
 
     pub fn notes(&self) -> &[ScheduledNote] {
         &self.notes
@@ -588,6 +603,7 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
                 performance: note.performance(),
                 legato_from: None,
                 legato_to: None,
+                body_index: None,
             });
         }
     }
@@ -601,12 +617,31 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
             .then_with(|| left.event_id.cmp(&right.event_id))
     });
     prepare_legato(&mut scheduled);
+    let mut bodies = Vec::<InstrumentBody>::new();
+    for note in &mut scheduled {
+        if let InstrumentKind::Synth(t) = note.instrument_kind {
+            if t.acoustic_body.enabled {
+                if t.acoustic_body.modes.iter().any(|mode| mode.signed_gain != 0 && f64::from(mode.frequency_hz) >= f64::from(sample_rate.get()) / 2.0) {
+                    return Err(ScheduleError::InvalidBodyMode { event_id: note.event_id.clone(), sample_rate: sample_rate.get() });
+                }
+                let index = bodies.iter().position(|b| b.instrument_id == note.instrument_id && b.bus_index == note.output_bus_index);
+                note.body_index = Some(match index {
+                    Some(i) => i,
+                    None => {
+                        bodies.push(InstrumentBody { instrument_id: note.instrument_id.clone(), bus_index: note.output_bus_index, model: t.acoustic_body });
+                        bodies.len() - 1
+                    }
+                });
+            }
+        }
+    }
     let first_frame = scheduled.first().map(ScheduledNote::start_frame);
     let end_frame = resolved
         .end_frame
         .or_else(|| scheduled.iter().map(ScheduledNote::end_frame).max());
 
     Ok(ExecutionSnapshot {
+        bodies,
         sample_rate,
         block_frames,
         notes: scheduled,
@@ -673,6 +708,7 @@ fn stereo_gains(velocity: UnitValue, pan: BipolarValue) -> (f32, f32) {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScheduleError {
     InvalidDocument(DocumentError),
+    InvalidBodyMode { event_id: EventId, sample_rate: u32 },
     TooManyEvents,
     ZeroBlockSize,
     MissingClock(String),
@@ -747,6 +783,7 @@ impl fmt::Display for ScheduleError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidDocument(error) => write!(formatter, "invalid document: {error}"),
+            Self::InvalidBodyMode { event_id, sample_rate } => write!(formatter, "body mode at or above Nyquist for {event_id} at {sample_rate} Hz"),
             Self::TooManyEvents => write!(formatter, "event count exceeds addressable memory"),
             Self::ZeroBlockSize => write!(formatter, "scheduler block size must be positive"),
             Self::MissingClock(id) => write!(formatter, "cannot schedule missing clock {id:?}"),
@@ -877,6 +914,7 @@ impl Error for ScheduleError {
             Self::ArrangementFrameBoundary { source, .. } => Some(source),
             Self::Pitch { source, .. } => Some(source),
             Self::TooManyEvents
+            | Self::InvalidBodyMode { .. }
             | Self::ZeroBlockSize
             | Self::MissingClock(_)
             | Self::MissingInstrument(_)

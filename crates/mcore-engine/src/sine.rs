@@ -12,6 +12,9 @@ use std::sync::Arc;
 #[path = "physical.rs"]
 mod physical;
 use physical::{PerformanceAction, PhysicalVoice};
+#[path = "body.rs"]
+mod body;
+use body::BodyRuntime;
 
 #[derive(Clone, Copy, Debug)]
 struct Voice {
@@ -241,12 +244,11 @@ impl ModalVoice {
                 }
                 weight
             };
-            let weight = weight_at(t.brightness, v.pitch_start, 100);
-            let weight_end = weight_at(
-                t.brightness_end.unwrap_or(t.brightness),
-                v.pitch_end,
-                t.body_end,
-            );
+            let explicit = t.partials[usize::from(harmonic - 1)];
+            let weight = explicit.map_or_else(|| weight_at(t.brightness, v.pitch_start, 100), |p| f64::from(p.start) / 1000.0);
+            let weight_end = explicit.map_or_else(|| weight_at(
+                t.brightness_end.unwrap_or(t.brightness), v.pitch_end, t.body_end,
+            ), |p| f64::from(p.end) / 1000.0);
             let damping = if t.decay_ms == 0 {
                 0.0
             } else {
@@ -257,19 +259,20 @@ impl ModalVoice {
                 weight,
                 weight_end,
                 damping,
-                phase_offset: variation(seed, 10 + u64::from(harmonic))
-                    * TAU
-                    * f64::from(t.phase_spread)
-                    / 100.0,
+                phase_offset: explicit.map_or_else(|| variation(seed, 10 + u64::from(harmonic))
+                    * TAU * f64::from(t.phase_spread) / 100.0, |p| f64::from(p.phase_mrad) / 1000.0),
                 previous_weight: 0.0,
             };
             v.count += 1;
             power += weight.abs();
             power_end += weight_end.abs();
         }
+        // Opt-in source/body coefficients share a fixed gain for both endpoints.
+        let fixed = t.acoustic_body.enabled || t.partials.iter().any(Option::is_some);
+        let shared = power.max(power_end).max(1.0);
         for m in &mut v.modes[..v.count] {
-            m.weight /= power.max(1.0);
-            m.weight_end /= power_end.max(1.0);
+            m.weight /= if fixed { shared } else { power.max(1.0) };
+            m.weight_end /= if fixed { shared } else { power_end.max(1.0) };
         }
         v
     }
@@ -416,6 +419,7 @@ impl Default for Voice {
 pub struct SineEngine {
     snapshot: Arc<ExecutionSnapshot>,
     voices: Vec<Voice>,
+    bodies: Vec<BodyRuntime>,
     mixer: MixerRuntime,
     plugins: PluginGraphRuntime,
     spatial_source_blocks: Vec<Vec<StereoFrame>>,
@@ -469,8 +473,10 @@ impl SineEngine {
         let block_frames = snapshot.block_frames();
         let spatial_sources = snapshot.spatial().sources().len();
         let output_channels = snapshot.spatial().output_channels();
+        let bodies = snapshot.bodies().iter().map(|b| BodyRuntime::new(b, f64::from(snapshot.sample_rate().get()))).collect();
         let mut engine = Self {
             snapshot,
+            bodies,
             voices: vec![Voice::default(); maximum_voices],
             mixer,
             plugins,
@@ -537,8 +543,12 @@ impl SineEngine {
             return Err(SnapshotSwapError::SpatialSceneMismatch);
         }
 
+        if snapshot.bodies() != self.snapshot.bodies() {
+            return Err(SnapshotSwapError::BodyLayoutMismatch);
+        }
         let previous = std::mem::replace(&mut self.snapshot, snapshot);
         self.voices.fill(Voice::default());
+        for body in &mut self.bodies { body.reset(); }
         self.next_note = 0;
         self.mixer.reset(self.snapshot.mixer());
         self.plugins.reset();
@@ -775,7 +785,14 @@ impl SineEngine {
                         }
                     }
                 };
+                let input = if let Some(index) = self.snapshot.notes()[voice.note_index].body_index() {
+                    self.bodies[index].input(input)
+                } else { input };
                 self.mixer.add_input(voice.bus_index, input);
+            }
+            for body in &mut self.bodies {
+                let output = body.next();
+                self.mixer.add_input(body.bus_index, output);
             }
             let tap_bus = capture
                 .as_deref()
@@ -856,6 +873,7 @@ impl SineEngine {
 
     pub fn reset(&mut self) {
         self.voices.fill(Voice::default());
+        for body in &mut self.bodies { body.reset(); }
         self.next_note = 0;
         self.frame = 0;
         self.stolen_voices = 0;
@@ -1080,6 +1098,7 @@ pub enum SnapshotSwapError {
     BlockSizeMismatch { current: usize, replacement: usize },
     PluginGraphMismatch,
     SpatialSceneMismatch,
+    BodyLayoutMismatch,
 }
 
 impl fmt::Display for SnapshotSwapError {
@@ -1103,6 +1122,7 @@ impl fmt::Display for SnapshotSwapError {
                 formatter,
                 "cannot replace the prepared plugin graph inside the audio callback; restart the realtime session"
             ),
+            Self::BodyLayoutMismatch => write!(formatter, "acoustic body layout changed; restart realtime session"),
             Self::SpatialSceneMismatch => write!(
                 formatter,
                 "cannot replace the prepared spatial scene inside the audio callback; restart the realtime session"
@@ -1125,6 +1145,7 @@ pub enum ProcessError {
     SnapshotBlockSizeMismatch { current: usize, replacement: usize },
     SnapshotPluginGraphMismatch,
     SnapshotSpatialSceneMismatch,
+    SnapshotBodyLayoutMismatch,
 }
 
 impl fmt::Display for ProcessError {
@@ -1170,6 +1191,7 @@ impl fmt::Display for ProcessError {
                 formatter,
                 "realtime plugin graph changed; restart the session to rebuild isolated hosts"
             ),
+            Self::SnapshotBodyLayoutMismatch => write!(formatter, "acoustic body layout changed; restart realtime session"),
             Self::SnapshotSpatialSceneMismatch => write!(
                 formatter,
                 "realtime spatial scene changed; restart the session to rebuild output geometry"
@@ -1199,6 +1221,7 @@ impl From<SnapshotSwapError> for ProcessError {
             },
             SnapshotSwapError::PluginGraphMismatch => Self::SnapshotPluginGraphMismatch,
             SnapshotSwapError::SpatialSceneMismatch => Self::SnapshotSpatialSceneMismatch,
+            SnapshotSwapError::BodyLayoutMismatch => Self::SnapshotBodyLayoutMismatch,
         }
     }
 }
