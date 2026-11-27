@@ -38,6 +38,7 @@ enum VoiceSource {
 struct Mode {
     hz: f64,
     weight: f64,
+    weight_end: f64,
     damping: f64,
 }
 
@@ -51,6 +52,12 @@ struct ModalVoice {
     attack: f64,
     release: f64,
     vibrato: f64,
+    vibrato_start: f64,
+    vibrato_omega: f64,
+    pitch_start: f64,
+    pitch_end: f64,
+    excitation_start: f64,
+    excitation_end: f64,
 }
 
 impl ModalVoice {
@@ -71,25 +78,48 @@ impl ModalVoice {
             attack: f64::from(t.attack_ms) / 1000.0,
             release: f64::from(t.release_ms) / 1000.0,
             vibrato: 2f64.powf(f64::from(t.vibrato_cents) / 1200.0) - 1.0,
+            vibrato_start: 2f64
+                .powf(f64::from(t.vibrato_start_cents.unwrap_or(t.vibrato_cents)) / 1200.0)
+                - 1.0,
+            vibrato_omega: TAU * f64::from(t.vibrato_rate_mhz.clamp(100, 20000)) / 1000.0,
+            pitch_start: 2f64.powf(f64::from(t.pitch_start_cents.clamp(-1200, 1200)) / 1200.0),
+            pitch_end: 2f64.powf(f64::from(t.pitch_end_cents.clamp(-1200, 1200)) / 1200.0),
+            excitation_start: f64::from(t.excitation_start.min(100)) / 100.0,
+            excitation_end: f64::from(t.excitation_end.min(100)) / 100.0,
         };
         let stiffness = f64::from(t.stiffness) * 0.000004;
         let mut power = 0.0;
+        let mut power_end = 0.0;
         for harmonic in 1..=t.harmonics.min(32) {
             let h = f64::from(harmonic);
             let freq = hz * h * ((1.0 + stiffness * h * h) / (1.0 + stiffness)).sqrt();
-            if freq * (1.0 + v.vibrato) >= rate / 2.0 {
+            // Conservative band limit for the entire modulation envelope.
+            if freq * (v.pitch_start.max(v.pitch_end) + v.vibrato.max(v.vibrato_start))
+                >= rate / 2.0
+            {
                 break;
             }
-            let mut weight =
-                h.powf(-2.4 + 1.95 * f64::from(t.brightness) / 100.0 * (0.5 + 0.5 * strength));
-            if t.body_hz > 0 {
-                // Fixed body resonance stays in place as the fundamental moves.
-                let distance = (freq / f64::from(t.body_hz)).log2();
-                weight *= 1.0 + 3.0 * (-5.0 * distance * distance).exp();
-            }
-            if t.pick > 0 {
-                weight *= (std::f64::consts::PI * h * f64::from(t.pick) / 101.0).sin();
-            }
+            let weight_at = |brightness: u8, pitch: f64, body: u8| {
+                let mut weight = h.powf(
+                    -2.4 + 1.95 * f64::from(brightness.min(100)) / 100.0 * (0.5 + 0.5 * strength),
+                );
+                if t.body_hz > 0 {
+                    let distance = (freq * pitch / f64::from(t.body_hz)).log2();
+                    weight *= 1.0
+                        + 3.0 * f64::from(body.min(100)) / 100.0
+                            * (-5.0 * distance * distance).exp();
+                }
+                if t.pick > 0 {
+                    weight *= (std::f64::consts::PI * h * f64::from(t.pick) / 101.0).sin();
+                }
+                weight
+            };
+            let weight = weight_at(t.brightness, v.pitch_start, 100);
+            let weight_end = weight_at(
+                t.brightness_end.unwrap_or(t.brightness),
+                v.pitch_end,
+                t.body_end,
+            );
             let damping = if t.decay_ms == 0 {
                 0.0
             } else {
@@ -98,28 +128,48 @@ impl ModalVoice {
             v.modes[v.count] = Mode {
                 hz: freq,
                 weight,
+                weight_end,
                 damping,
             };
             v.count += 1;
             power += weight.abs();
+            power_end += weight_end.abs();
         }
         for m in &mut v.modes[..v.count] {
             m.weight /= power.max(1.0);
+            m.weight_end /= power_end.max(1.0);
         }
         v
     }
     fn next(&mut self) -> f32 {
         let t = self.age;
         self.age += self.dt;
-        // Integrated sinusoidal frequency deviation; its derivative sets the pitch.
-        let phase_time = t + self.vibrato * (1.0 - (TAU * 5.4 * t).cos()) / (TAU * 5.4);
+        let progress = (t / self.duration.max(self.dt)).clamp(0.0, 1.0);
+        let phase_time = self.phase_time(t);
         let attack = (t / self.attack.max(self.dt)).clamp(0.0, 1.0);
         let release = ((self.duration - t) / self.release.max(self.dt)).clamp(0.0, 1.0);
         let sample: f64 = self.modes[..self.count]
             .iter()
-            .map(|m| m.weight * (-m.damping * t).exp() * (TAU * m.hz * phase_time).sin())
+            .map(|m| {
+                let weight = m.weight + (m.weight_end - m.weight) * progress;
+                weight * (-m.damping * t).exp() * (TAU * m.hz * phase_time).sin()
+            })
             .sum();
-        (sample * attack * release) as f32
+        let excitation =
+            self.excitation_start + (self.excitation_end - self.excitation_start) * progress;
+        (sample * attack * release * excitation) as f32
+    }
+
+    // Integral of a linear frequency ratio plus a linearly scaled sinusoidal vibrato.
+    // Analytic evaluation keeps seeking and block subdivision independent.
+    fn phase_time(&self, t: f64) -> f64 {
+        let duration = self.duration.max(self.dt);
+        let w = self.vibrato_omega;
+        let (sin, cos) = (w * t).sin_cos();
+        self.pitch_start * t
+            + (self.pitch_end - self.pitch_start) * t * t / (2.0 * duration)
+            + self.vibrato_start * (1.0 - cos) / w
+            + (self.vibrato - self.vibrato_start) / duration * (sin / (w * w) - t * cos / w)
     }
 }
 

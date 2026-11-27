@@ -140,6 +140,60 @@ pub struct Timbre {
     pub vibrato_cents: u8,
     pub stiffness: u8,
     pub pick: u8,
+    pub brightness_end: Option<u8>,
+    pub body_end: u8,
+    pub excitation_start: u8,
+    pub excitation_end: u8,
+    pub vibrato_start_cents: Option<u8>,
+    pub vibrato_rate_mhz: u32,
+    pub pitch_start_cents: i16,
+    pub pitch_end_cents: i16,
+}
+
+impl Default for Timbre {
+    fn default() -> Self {
+        Self {
+            harmonics: 8,
+            body_hz: 0,
+            brightness: 60,
+            attack_ms: 8,
+            decay_ms: 0,
+            release_ms: 20,
+            vibrato_cents: 0,
+            stiffness: 0,
+            pick: 0,
+            brightness_end: None,
+            body_end: 100,
+            excitation_start: 100,
+            excitation_end: 100,
+            vibrato_start_cents: None,
+            vibrato_rate_mhz: 5400,
+            pitch_start_cents: 0,
+            pitch_end_cents: 0,
+        }
+    }
+}
+
+impl Timbre {
+    pub fn is_valid(self) -> bool {
+        (1..=32).contains(&self.harmonics)
+            && self.body_hz <= 20000
+            && self.brightness <= 100
+            && self.brightness_end.is_none_or(|n| n <= 100)
+            && self.body_end <= 100
+            && self.excitation_start <= 100
+            && self.excitation_end <= 100
+            && self.vibrato_cents <= 100
+            && self.vibrato_start_cents.is_none_or(|n| n <= 100)
+            && (100..=20000).contains(&self.vibrato_rate_mhz)
+            && (-1200..=1200).contains(&self.pitch_start_cents)
+            && (-1200..=1200).contains(&self.pitch_end_cents)
+            && self.stiffness <= 100
+            && self.pick <= 100
+            && self.attack_ms <= 60000
+            && self.decay_ms <= 60000
+            && self.release_ms <= 60000
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -740,6 +794,13 @@ impl ProjectDocument {
         }
 
         for instrument in &self.instruments {
+            if let InstrumentKind::Synth(t) = instrument.kind() {
+                if !t.is_valid() {
+                    return Err(DocumentError::InvalidTimbre {
+                        instrument_id: instrument.id().as_str().to_owned(),
+                    });
+                }
+            }
             match (instrument.kind(), instrument.audio_asset()) {
                 (InstrumentKind::BuiltinSine | InstrumentKind::Synth(_), None) => {}
                 (InstrumentKind::BuiltinSampler, Some(asset))
@@ -1256,6 +1317,9 @@ pub enum DocumentError {
     InvalidAudioAssetPath {
         asset_id: String,
     },
+    InvalidTimbre {
+        instrument_id: String,
+    },
     InvalidInstrumentAsset {
         instrument_id: String,
     },
@@ -1361,6 +1425,9 @@ impl fmt::Display for DocumentError {
             ),
             Self::InvalidAudioAssetPath { asset_id } => {
                 write!(formatter, "audio asset {asset_id:?} has an empty path")
+            }
+            Self::InvalidTimbre { instrument_id } => {
+                write!(formatter, "invalid synth parameters for {instrument_id}")
             }
             Self::InvalidInstrumentAsset { instrument_id } => write!(
                 formatter,

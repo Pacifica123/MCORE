@@ -1,0 +1,73 @@
+"""Native DSP/DSL regressions; run from any directory with cargo available."""
+import array
+import math
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+import wave
+
+ROOT = Path(__file__).resolve().parents[1]
+BASE = """tuning t = edo(12, period: 2/1, reference: 220 Hz)
+clock main = tempo(120 bpm) * meter(4/4)
+bus master = master(gain: 1/2, pan: 0)
+"""
+TRACK = "track line(clock: main, tuning: t, instrument: s) -> master { play note(0, duration: 2) }"
+
+
+def render(project, params, track=TRACK, block=256, valid=True, base=BASE, tail=0):
+    score = base + "instrument s = builtin.synth(" + params + ")\n" + track
+    (project / "score/main.mcore").write_text(score, encoding="utf8")
+    path = project / "result.wav"
+    proc = subprocess.run(["cargo", "run", "--quiet", "-p", "mcore-cli", "--", "render", str(project),
+                           "--sample-rate", "48000", "--format", "pcm16", "--block-size", str(block),
+                           "--tail-frames", str(tail), "--output", str(path), "--force"],
+                          cwd=ROOT, capture_output=True, text=True)
+    if not valid:
+        assert proc.returncode != 0, "invalid score accepted: " + score
+        return
+    assert proc.returncode == 0, proc.stderr
+    with wave.open(str(path)) as wav:
+        assert wav.getnchannels() == 2 and wav.getsampwidth() == 2
+        data = array.array("h")
+        data.frombytes(wav.readframes(wav.getnframes()))
+    import sys
+    if sys.byteorder != "little":
+        data.byteswap()
+    return data[::2]
+
+
+def rms(data):
+    return math.sqrt(sum(x*x for x in data) / len(data))
+
+
+def crossings(data):
+    return sum(a <= 0 < b for a, b in zip(data, data[1:]))
+
+
+def p0(project):
+    plain = "harmonics: 1, attack_ms: 0, release_ms: 0"
+    legacy = render(project, plain)
+    assert legacy == render(project, plain + ", brightness_end: 60, pitch_start_cents: 0, excitation_end: 100")
+    bend = plain + ", pitch_start_cents: -600, pitch_end_cents: 600, excitation_start: 20, excitation_end: 100"
+    bent = render(project, bend)
+    assert bent == render(project, bend, block=64)
+    assert crossings(bent[1000:9000]) < crossings(bent[-9000:-1000])
+    assert rms(bent[1000:9000]) < rms(bent[-9000:-1000]) * 0.6
+    bright = "harmonics: 16, brightness: 5, body_hz: 800"
+    assert render(project, bright) != render(project, bright + ", brightness_end: 95, body_end: 10, vibrato_start_cents: 0, vibrato_cents: 45")
+    render(project, "pitch_end_cents: -1201", valid=False)
+    render(project, "vibrato_rate_mhz: 0", valid=False)
+
+
+def main():
+    with tempfile.TemporaryDirectory() as tmp:
+        project = Path(tmp)
+        (project / "score").mkdir()
+        shutil.copy(ROOT / "examples/chamber-nineteen/mcore.toml", project)
+        p0(project)
+    print("PASS: expressive synthesis regressions")
+
+
+if __name__ == "__main__":
+    main()

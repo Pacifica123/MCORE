@@ -465,3 +465,5 @@ examples/
 
 Цель проекта — открытый исходный код. Конкретная лицензия ещё не выбрана; до
 первого публичного релиза в репозитории должен появиться файл `LICENSE`.
+
+Experimental expressive synth extensions: [Expressive synthesis](docs/expressive-synthesis.md).

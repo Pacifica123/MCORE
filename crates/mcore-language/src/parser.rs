@@ -243,17 +243,7 @@ impl Parser<'_> {
     }
 
     fn parse_timbre(&mut self) -> Option<mcore_domain::Timbre> {
-        let mut t = mcore_domain::Timbre {
-            harmonics: 8,
-            body_hz: 0,
-            brightness: 60,
-            attack_ms: 8,
-            decay_ms: 0,
-            release_ms: 20,
-            vibrato_cents: 0,
-            stiffness: 0,
-            pick: 0,
-        };
+        let mut t = mcore_domain::Timbre::default();
         let mut seen = std::collections::HashSet::new();
         while !self.at(SyntaxTokenKind::RightParenthesis) {
             let key = self.expect_name("expected timbre parameter")?;
@@ -261,11 +251,31 @@ impl Parser<'_> {
                 SyntaxTokenKind::Colon,
                 "expected ':' before parameter value",
             )?;
-            let token = self.expect(SyntaxTokenKind::Integer, "expected unsigned integer")?;
-            let n = self.parse_u32_token(&token, "MCL101", "value exceeds u32")?;
             if !seen.insert(key.text.clone()) {
                 self.error(key.span, "MCL102", "duplicate timbre parameter");
             }
+            let (value, span) = self.parse_signed_integer()?;
+            if matches!(key.text.as_str(), "pitch_start_cents" | "pitch_end_cents") {
+                if !(-1200..=1200).contains(&value) {
+                    self.error(span, "MCL103", "pitch offset must be in -1200..=1200 cents");
+                } else if key.text == "pitch_start_cents" {
+                    t.pitch_start_cents = value as i16;
+                } else {
+                    t.pitch_end_cents = value as i16;
+                }
+                if !self.at(SyntaxTokenKind::Comma) {
+                    break;
+                }
+                self.bump();
+                continue;
+            }
+            let n = match u32::try_from(value) {
+                Ok(n) => n,
+                Err(_) => {
+                    self.error(span, "MCL103", "expected unsigned timbre parameter");
+                    return None;
+                }
+            };
             match key.text.as_str() {
                 "harmonics" if (1..=32).contains(&n) => t.harmonics = n as u8,
                 "body_hz" if n <= 20000 => t.body_hz = n,
@@ -276,6 +286,12 @@ impl Parser<'_> {
                 "vibrato_cents" if n <= 100 => t.vibrato_cents = n as u8,
                 "stiffness" if n <= 100 => t.stiffness = n as u8,
                 "pick" if n <= 100 => t.pick = n as u8,
+                "brightness_end" if n <= 100 => t.brightness_end = Some(n as u8),
+                "body_end" if n <= 100 => t.body_end = n as u8,
+                "excitation_start" if n <= 100 => t.excitation_start = n as u8,
+                "excitation_end" if n <= 100 => t.excitation_end = n as u8,
+                "vibrato_start_cents" if n <= 100 => t.vibrato_start_cents = Some(n as u8),
+                "vibrato_rate_mhz" if (100..=20000).contains(&n) => t.vibrato_rate_mhz = n as u32,
                 _ => self.error(
                     key.span,
                     "MCL103",
