@@ -42,6 +42,58 @@ struct Mode {
     damping: f64,
 }
 
+// Counter-based noise: no global RNG or dependency on block size.
+fn mix_bits(mut value: u64) -> u64 {
+    value = (value ^ (value >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94d049bb133111eb);
+    value ^ (value >> 31)
+}
+
+fn noise_at(seed: u64, frame: u64) -> f64 {
+    let bits = mix_bits(seed.wrapping_add(frame.wrapping_mul(0x9e3779b97f4a7c15)));
+    (bits >> 11) as f64 * (2.0 / 9007199254740992.0) - 1.0
+}
+
+fn note_seed(id: &str, start: i64) -> u64 {
+    let hash = id.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    });
+    mix_bits(hash ^ start as u64)
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Resonator {
+    real: f64,
+    imag: f64,
+    cos: f64,
+    sin: f64,
+    drive_gain: f64,
+}
+
+impl Resonator {
+    fn new(hz: u32, decay_ms: u32, rate: f64) -> Self {
+        if hz == 0 || f64::from(hz) >= rate * 0.45 {
+            return Self::default();
+        }
+        let radius = (-6.90775527898 / (rate * f64::from(decay_ms.max(1)) / 1000.0)).exp();
+        let (sin, cos) = (TAU * f64::from(hz) / rate).sin_cos();
+        Self {
+            real: 0.0,
+            imag: 0.0,
+            cos: radius * cos,
+            sin: radius * sin,
+            drive_gain: 1.0 - radius,
+        }
+    }
+
+    fn next(&mut self, drive: f64) -> f64 {
+        let real = self.real * self.cos - self.imag * self.sin + drive * self.drive_gain;
+        self.imag = self.real * self.sin + self.imag * self.cos;
+        self.real = real;
+        self.imag
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct ModalVoice {
     modes: [Mode; 32],
@@ -58,6 +110,15 @@ struct ModalVoice {
     pitch_end: f64,
     excitation_start: f64,
     excitation_end: f64,
+    seed: u64,
+    noise_frame: u64,
+    harmonic_mix: f64,
+    noise_mix: f64,
+    noise_color: f64,
+    transient_mix: f64,
+    transient_decay: f64,
+    resonance_mix: f64,
+    resonators: [Resonator; 2],
 }
 
 impl ModalVoice {
@@ -68,6 +129,7 @@ impl ModalVoice {
         elapsed: f64,
         frames: f64,
         strength: f64,
+        seed: u64,
     ) -> Self {
         let mut v = Self {
             modes: [Mode::default(); 32],
@@ -86,7 +148,25 @@ impl ModalVoice {
             pitch_end: 2f64.powf(f64::from(t.pitch_end_cents.clamp(-1200, 1200)) / 1200.0),
             excitation_start: f64::from(t.excitation_start.min(100)) / 100.0,
             excitation_end: f64::from(t.excitation_end.min(100)) / 100.0,
+            seed,
+            noise_frame: elapsed as u64,
+            harmonic_mix: f64::from(t.harmonic_mix),
+            noise_mix: f64::from(t.noise_mix),
+            noise_color: f64::from(t.noise_color) / 100.0,
+            transient_mix: f64::from(t.transient_mix),
+            transient_decay: 1000.0 / f64::from(t.transient_ms.max(1)),
+            resonance_mix: f64::from(t.resonance_mix),
+            resonators: [
+                Resonator::new(t.resonator1_hz, t.resonator_decay_ms, rate),
+                Resonator::new(t.resonator2_hz, t.resonator_decay_ms, rate),
+            ],
         };
+        let mix_total =
+            (v.harmonic_mix + v.noise_mix + v.transient_mix + v.resonance_mix).max(100.0);
+        v.harmonic_mix /= mix_total;
+        v.noise_mix /= mix_total;
+        v.transient_mix /= mix_total;
+        v.resonance_mix /= mix_total;
         let stiffness = f64::from(t.stiffness) * 0.000004;
         let mut power = 0.0;
         let mut power_end = 0.0;
@@ -157,7 +237,27 @@ impl ModalVoice {
             .sum();
         let excitation =
             self.excitation_start + (self.excitation_end - self.excitation_start) * progress;
-        (sample * attack * release * excitation) as f32
+        let harmonic = sample * self.harmonic_mix;
+        if self.noise_mix == 0.0 && self.transient_mix == 0.0 && self.resonance_mix == 0.0 {
+            return (harmonic * attack * release * excitation) as f32;
+        }
+        let white = noise_at(self.seed, self.noise_frame);
+        let previous = noise_at(self.seed, self.noise_frame.wrapping_sub(1));
+        self.noise_frame = self.noise_frame.wrapping_add(1);
+        let color = 2.0 * self.noise_color - 1.0;
+        let noise = (white - color * previous) / (1.0 + color.abs());
+        let transient = white * (-self.transient_decay * t).exp();
+        let mut resonant = 0.0;
+        if self.resonance_mix > 0.0 {
+            for resonator in &mut self.resonators {
+                resonant += resonator.next(noise + transient) * 0.5;
+            }
+        }
+        // Transient has its own short anti-click onset instead of the bow envelope.
+        let transient_attack = (t / 0.001).clamp(0.0, 1.0);
+        ((harmonic + self.noise_mix * noise + self.resonance_mix * resonant) * attack
+            + self.transient_mix * transient * transient_attack) as f32
+            * (release * excitation) as f32
     }
 
     // Integral of a linear frequency ratio plus a linearly scaled sinusoidal vibrato.
@@ -686,6 +786,7 @@ impl SineEngine {
                 elapsed_frames,
                 (note.end_frame() - note.start_frame()) as f64,
                 f64::from(note.left_gain().hypot(note.right_gain())).min(1.0),
+                note_seed(note.event_id().as_str(), note.start_frame()),
             )),
             InstrumentKind::BuiltinSampler => VoiceSource::Sample {
                 asset_index: note

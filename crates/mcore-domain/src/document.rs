@@ -140,6 +140,15 @@ pub struct Timbre {
     pub vibrato_cents: u8,
     pub stiffness: u8,
     pub pick: u8,
+    pub harmonic_mix: u8,
+    pub noise_mix: u8,
+    pub noise_color: u8,
+    pub transient_mix: u8,
+    pub transient_ms: u32,
+    pub resonance_mix: u8,
+    pub resonator1_hz: u32,
+    pub resonator2_hz: u32,
+    pub resonator_decay_ms: u32,
     pub brightness_end: Option<u8>,
     pub body_end: u8,
     pub excitation_start: u8,
@@ -162,6 +171,15 @@ impl Default for Timbre {
             vibrato_cents: 0,
             stiffness: 0,
             pick: 0,
+            harmonic_mix: 100,
+            noise_mix: 0,
+            noise_color: 50,
+            transient_mix: 0,
+            transient_ms: 12,
+            resonance_mix: 0,
+            resonator1_hz: 0,
+            resonator2_hz: 0,
+            resonator_decay_ms: 100,
             brightness_end: None,
             body_end: 100,
             excitation_start: 100,
@@ -180,6 +198,16 @@ impl Timbre {
             && self.body_hz <= 20000
             && self.brightness <= 100
             && self.brightness_end.is_none_or(|n| n <= 100)
+            && self.harmonic_mix <= 100
+            && self.noise_mix <= 100
+            && self.noise_color <= 100
+            && self.transient_mix <= 100
+            && (1..=1000).contains(&self.transient_ms)
+            && self.resonance_mix <= 100
+            && self.resonator1_hz <= 20000
+            && self.resonator2_hz <= 20000
+            && (1..=5000).contains(&self.resonator_decay_ms)
+            && (self.resonance_mix == 0 || self.resonator1_hz > 0 || self.resonator2_hz > 0)
             && self.body_end <= 100
             && self.excitation_start <= 100
             && self.excitation_end <= 100

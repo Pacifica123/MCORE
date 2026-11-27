@@ -60,12 +60,29 @@ def p0(project):
     render(project, "vibrato_rate_mhz: 0", valid=False)
 
 
+def p1(project):
+    noise = "harmonic_mix: 0, noise_mix: 100, noise_color: 50, attack_ms: 1"
+    data = render(project, noise)
+    assert rms(data) > 100
+    assert data == render(project, noise, block=1024)
+    assert data != render(project, noise.replace("50", "100"))
+    transient = render(project, "harmonic_mix: 0, transient_mix: 100, transient_ms: 20")
+    assert rms(transient[100:1000]) > 10 * rms(transient[8000:16000])
+    resonant = "harmonic_mix: 0, resonance_mix: 100, resonator1_hz: 800, resonator2_hz: 1700, resonator_decay_ms: 20"
+    filtered = render(project, resonant)
+    assert rms(filtered) > 5 and filtered != data
+    assert filtered == render(project, resonant, block=64)
+    render(project, "resonance_mix: 50", valid=False)
+    render(project, "noise_mix: 101", valid=False)
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         project = Path(tmp)
         (project / "score").mkdir()
         shutil.copy(ROOT / "examples/chamber-nineteen/mcore.toml", project)
         p0(project)
+        p1(project)
     print("PASS: expressive synthesis regressions")
 
 
