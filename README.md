@@ -476,9 +476,13 @@ Experimental expressive synth extensions: [Expressive synthesis](docs/expressive
 
 Opt-in shared modal body and performer controls: see [P6 acoustic voice](docs/acoustic-voice.md). The P5 path remains the default.
 
-### MCORE Physics (PH1)
+### MCORE Physics (PH1–PH2)
 
 Independent offline physical reference crate, not yet an audio instrument.
 See [Physics contract](docs/physics/contract.md). Run
 `python3 -B tools/physics/check_physics.py` for native analytic/energy
 qualification. P0–P6 audio paths are unchanged.
+
+PH2 adds [mechanical dynamics](docs/physics/mechanical-dynamics.md): linked
+coordinates, modal banks, complex FRF and energy-consistent Duffing. Run
+`python3 -B tools/physics/check_mechanics.py` for native synthetic qualification.

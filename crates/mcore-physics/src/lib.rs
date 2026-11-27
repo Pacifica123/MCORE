@@ -2,6 +2,8 @@
 //! No score, sample rate, audio device, or implicit state reset.
 
 pub mod diagnostics;
+pub mod duffing;
+pub mod mechanics;
 pub mod oscillator;
 pub mod ports;
 pub mod units;

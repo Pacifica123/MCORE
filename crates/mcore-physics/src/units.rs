@@ -28,6 +28,8 @@ quantity!(Meters);
 quantity!(MetersPerSecond);
 quantity!(Newtons);
 quantity!(NewtonsPerMeter);
+quantity!(NewtonsPerCubicMeter);
+quantity!(Hertz);
 quantity!(NewtonSecondsPerMeter);
 quantity!(Joules);
 quantity!(Watts);

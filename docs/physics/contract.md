@@ -113,8 +113,8 @@ is deliberately NOT used for CI/devctl acceptance.
 
 ## Next
 
-PH2: multi-coordinate mechanical dynamics, modal systems, frequency response,
-nonlinear stiffness; extend the checker with independent witnesses. Do not
-introduce a generic solver trait before actual heterogeneous requirements.
+PH2: [Mechanical dynamics](mechanical-dynamics.md) extends this contract
+with linked coordinates, modal banks, complex admittance and Duffing. The
+PH1 oscillator remains unchanged. No generic solver trait is introduced.
 PH3: distributed vibrations; PH4: two-way power-conserving coupling and
 radiation/observation separation. PH5: instrument runtime integration.

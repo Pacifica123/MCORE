@@ -25,6 +25,8 @@ jobs:
         run: cargo test --workspace --all-targets
       - name: PH1 native physics qualification
         run: python3 -B tools/physics/check_physics.py
+      - name: PH2 native mechanical qualification
+        run: python3 -B tools/physics/check_mechanics.py
       - name: Install JACK build metadata
         run: sudo apt-get update && sudo apt-get install -y pkg-config libjack-jackd2-dev
       - name: Compile optional JACK backend
