@@ -42,6 +42,7 @@ pub(super) struct PerformanceAction {
     resonator_hz: [u32; 2],
     resonator_decay_ms: u32,
     seed: u64,
+    lanes: [mcore_domain::GestureLane; 10],
 }
 
 impl PerformanceAction {
@@ -94,7 +95,16 @@ impl PerformanceAction {
             resonator_hz: [t.resonator1_hz, t.resonator2_hz],
             resonator_decay_ms: t.resonator_decay_ms,
             seed: modal.seed,
+            lanes: gesture.lanes,
         }
+    }
+
+    fn excitation_at(&self, p: f64) -> f64 {
+        let mut value = lerp(self.excitation_start, self.excitation_end, p);
+        for index in [0, 7, 8] {
+            if self.lanes[index].len != 0 { value *= self.lanes[index].value(p, 100.0) / 100.0; }
+        }
+        value
     }
 
     fn progress(&self, age: f64) -> f64 {
@@ -129,6 +139,10 @@ pub(super) struct PhysicalVoice {
     noise_frame: u64,
     seed: u64,
     linked: bool,
+    color_control: f64,
+    noise_control: f64,
+    position_control: f64,
+    vibrato_rate: f64,
 }
 
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
@@ -159,14 +173,18 @@ impl PhysicalVoice {
             pitch_hz,
             glide_from: pitch_hz,
             vibrato_phase: (action.elapsed * action.vibrato_omega) % TAU,
-            vibrato_depth: lerp(action.vibrato_start, action.vibrato_end, p),
-            excitation: lerp(action.excitation_start, action.excitation_end, p),
+            vibrato_depth: if action.lanes[4].len != 0 { 2f64.powf(action.lanes[4].value(p, 0.0) / 1200.0) - 1.0 } else { lerp(action.vibrato_start, action.vibrato_end, p) },
+            excitation: action.excitation_at(p),
             envelope: (action.elapsed / action.attack.max(action.dt)).clamp(0.0, 1.0),
             release_from: 0.0,
             released: None,
             noise_frame: (action.elapsed / action.dt) as u64,
             seed: action.seed,
             linked: false,
+            color_control: action.lanes[1].value(p, 50.0),
+            noise_control: action.lanes[2].value(p, 100.0),
+            position_control: action.lanes[9].value(p, 0.0),
+            vibrato_rate: action.lanes[5].value(p, action.vibrato_omega * 1000.0 / TAU),
         }
     }
 
@@ -175,6 +193,7 @@ impl PhysicalVoice {
         self.action = action;
         self.age = 0.0;
         self.linked = true;
+        self.released = None;
         // Do not reset amplitude, vibrato LFO, mode phases, noise or body state.
     }
 
@@ -196,7 +215,8 @@ impl PhysicalVoice {
         let p = a.progress(self.age);
         let k = a.smooth;
         if self.released.is_none() {
-            let target_hz = a.fundamental * lerp(a.pitch_start, a.pitch_end, p);
+            let pitch_offset = a.lanes[3].value(p, 0.0);
+            let target_hz = a.fundamental * lerp(a.pitch_start, a.pitch_end, p) * if pitch_offset == 0.0 { 1.0 } else { 2f64.powf(pitch_offset / 1200.0) };
             let glide = if self.linked && a.glide > 0.0 {
                 (self.age / a.glide).clamp(0.0, 1.0)
             } else {
@@ -205,14 +225,19 @@ impl PhysicalVoice {
             self.pitch_hz = lerp(self.glide_from, target_hz, glide);
             self.vibrato_depth = lerp(
                 self.vibrato_depth,
-                lerp(a.vibrato_start, a.vibrato_end, p),
+                if a.lanes[4].len != 0 { 2f64.powf(a.lanes[4].value(p, 0.0) / 1200.0) - 1.0 }
+                else { lerp(a.vibrato_start, a.vibrato_end, p) },
                 k,
             );
             self.excitation = lerp(
                 self.excitation,
-                lerp(a.excitation_start, a.excitation_end, p),
+                a.excitation_at(p),
                 k,
             );
+            self.color_control = lerp(self.color_control, a.lanes[1].value(p, 50.0), k);
+            self.noise_control = lerp(self.noise_control, a.lanes[2].value(p, 100.0), k);
+            self.position_control = lerp(self.position_control, a.lanes[9].value(p, 0.0), k);
+            self.vibrato_rate = lerp(self.vibrato_rate, a.lanes[5].value(p, a.vibrato_omega * 1000.0 / TAU), k);
             self.envelope = (self.envelope + a.dt / a.attack.max(a.dt)).min(1.0);
         } else if let Some(n) = self.released {
             self.envelope =
@@ -222,7 +247,8 @@ impl PhysicalVoice {
             }
         }
         let frequency = self.pitch_hz * (1.0 + self.vibrato_depth * self.vibrato_phase.sin());
-        self.vibrato_phase = (self.vibrato_phase + a.vibrato_omega * a.dt) % TAU;
+        let omega = if a.lanes[5].len == 0 { a.vibrato_omega } else { TAU * self.vibrato_rate / 1000.0 };
+        self.vibrato_phase = (self.vibrato_phase + omega * a.dt) % TAU;
         let mut harmonic = 0.0;
         // Modes that enter/leave the band are smoothly faded, never abruptly reset.
         for (state, target) in self.modes.iter_mut().zip(&a.modes) {
@@ -241,7 +267,16 @@ impl PhysicalVoice {
             state.weight = lerp(state.weight, weight, k);
             let hz = frequency * state.ratio;
             let limit = ((0.5 / a.dt - hz) / (0.025 / a.dt)).clamp(0.0, 1.0);
-            harmonic += state.phase.sin() * state.weight * limit;
+            let tilt = if a.lanes[1].len == 0 { 1.0 } else {
+                // Bounded tilt, not frame normalization: high partials change more.
+                let alpha = (self.color_control / 100.0).clamp(0.0, 1.0);
+                lerp(1.0 / state.ratio.max(1.0), 1.0, alpha)
+            };
+            let bow = if a.lanes[9].len == 0 { 1.0 } else {
+                let pos = 0.02 + 0.38 * self.position_control / 100.0;
+                (std::f64::consts::PI * state.ratio * pos).sin().abs()
+            };
+            harmonic += state.phase.sin() * state.weight * limit * tilt * bow;
             state.phase = (state.phase + TAU * hz * a.dt) % TAU;
         }
         let white = noise_at(self.seed, self.noise_frame);
@@ -249,12 +284,14 @@ impl PhysicalVoice {
         self.noise_frame = self.noise_frame.wrapping_add(1);
         let color = 2.0 * a.noise_color - 1.0;
         let noise = (white - color * prior) / (1.0 + color.abs());
+        let noise = if a.lanes[2].len == 0 { noise } else { noise * (self.noise_control / 100.0) };
         let transient = if self.linked || self.released.is_some() {
             0.0
         } else {
             white
                 * (-a.transient_decay * self.physical_age).exp()
                 * (self.physical_age / 0.001).min(1.0)
+                * (a.lanes[6].value(p, 100.0) / 100.0)
         };
         let excitation = self.envelope * self.excitation;
         let source =

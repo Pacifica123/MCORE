@@ -888,11 +888,11 @@ impl SineEngine {
 
     fn prepare_current_frame(&mut self) {
         while self.next_note < self.snapshot.notes().len()
-            && self.snapshot.notes()[self.next_note].start_frame() < self.frame
+            && self.snapshot.notes()[self.next_note].performance_gate().on_frame < self.frame
         {
             let note_index = self.next_note;
             let note = &self.snapshot.notes()[note_index];
-            if note.end_frame() > self.frame {
+            if note.performance_gate().off_frame > self.frame {
                 self.activate(note_index, self.frame);
             }
             self.next_note += 1;
@@ -905,10 +905,9 @@ impl SineEngine {
             if !voice.active {
                 continue;
             }
-            let continues_now = voice.gate_frame == frame
-                && self.snapshot.notes()[voice.note_index]
-                    .legato_to()
-                    .is_some();
+            let next_start = self.snapshot.notes()[voice.note_index].legato_to()
+                .map(|index| self.snapshot.notes()[index].performance_gate().on_frame);
+            let continues_now = next_start == Some(frame);
             if continues_now {
                 continue;
             }
@@ -927,10 +926,10 @@ impl SineEngine {
     fn trigger_ready(&mut self, frame: i64) -> u64 {
         let mut started = 0;
         while self.next_note < self.snapshot.notes().len()
-            && self.snapshot.notes()[self.next_note].start_frame() <= frame
+            && self.snapshot.notes()[self.next_note].performance_gate().on_frame <= frame
         {
             let note_index = self.next_note;
-            if self.snapshot.notes()[note_index].end_frame() > frame {
+            if self.snapshot.notes()[note_index].performance_gate().off_frame > frame {
                 self.activate(note_index, frame);
                 started += 1;
             }
@@ -948,7 +947,7 @@ impl SineEngine {
         let mut end_frame = gate_frame;
         let predecessor = note.legato_from().and_then(|index| {
             self.voices.iter().position(|voice| {
-                voice.active && voice.note_index == index && voice.gate_frame == frame
+                voice.active && voice.note_index == index && voice.gate_frame <= frame
             })
         });
         let previous = predecessor.map(|index| self.voices[index].source);
@@ -956,7 +955,7 @@ impl SineEngine {
         if stolen {
             self.stolen_voices += 1;
         }
-        let elapsed_frames = frame.saturating_sub(note.start_frame()) as f64;
+        let elapsed_frames = frame.saturating_sub(note.performance_gate().on_frame) as f64;
         let phase = (elapsed_frames * note.phase_step_radians()) % TAU;
         let mut left_gain = note.left_gain();
         let mut right_gain = note.right_gain();
@@ -991,7 +990,9 @@ impl SineEngine {
                     note.frequency_hz(),
                     f64::from(self.snapshot.sample_rate().get()),
                     elapsed_frames,
-                    (note.end_frame() - note.start_frame()) as f64,
+                    if note.performance().has_extended_controls() {
+                        (gate_frame - note.performance_gate().on_frame) as f64
+                    } else { (note.end_frame() - note.start_frame()) as f64 },
                     f64::from(left_gain.hypot(right_gain)).min(1.0),
                     seed,
                     note.articulation(),
@@ -1007,6 +1008,9 @@ impl SineEngine {
                         _ => PhysicalVoice::new(action),
                     };
                     end_frame = gate_frame.saturating_add(physical.tail_frames());
+                    if let Some(index) = note.legato_to() {
+                        end_frame = end_frame.max(self.snapshot.notes()[index].performance_gate().on_frame);
+                    }
                     VoiceSource::Physical(physical)
                 } else {
                     synth.linked_to = note.legato_to().is_some();
@@ -1060,10 +1064,8 @@ impl SineEngine {
             .iter()
             .enumerate()
             .min_by_key(|(index, voice)| {
-                let reserved = voice.gate_frame == self.frame
-                    && self.snapshot.notes()[voice.note_index]
-                        .legato_to()
-                        .is_some();
+                let reserved = voice.gate_frame <= self.frame && self.snapshot.notes()[voice.note_index].legato_to()
+                    .is_some_and(|next| self.snapshot.notes()[next].performance_gate().on_frame >= self.frame);
                 let held = voice.gate_frame > self.frame;
                 (reserved, held, voice.end_frame, voice.note_index, *index)
             })

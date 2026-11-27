@@ -636,7 +636,7 @@ impl Application {
                 return Err(ApplicationError::UnsupportedPitch(track_id.to_owned()));
             };
             block.push_str(&format!(
-                "    event e{index:05} at {} from {} = note({}, duration: {}, velocity: {}, pan: {}{}{})\n",
+                "    event e{index:05} at {} from {} = note({}, duration: {}, velocity: {}, pan: {}{}{}{})\n",
                 rational_source(note.start().value()),
                 quoted(note.id().as_str()),
                 degree,
@@ -649,6 +649,7 @@ impl Application {
                 } else {
                     format!(", pressure_start: {}, pressure_end: {}", note.performance().pressure_start, note.performance().pressure_end)
                 },
+                performance_source(note.performance()),
             ));
         }
         block.push_str("}\n");
@@ -761,6 +762,20 @@ impl Application {
 
 fn strip_namespace(value: &str, prefix: &str) -> String {
     value.strip_prefix(prefix).unwrap_or(value).to_owned()
+}
+
+fn performance_source(gesture: mcore_domain::PerformanceGesture) -> String {
+    let mut out = String::new();
+    for (name, value) in [("string_id", u16::from(gesture.string_id)), ("gate_delay_ms", gesture.gate_delay_ms), ("gate_trim_ms", gesture.gate_trim_ms)] {
+        if value != 0 { out.push_str(&format!(", {name}: {value}")); }
+    }
+    for ((name, _, _), lane) in mcore_domain::GESTURE_LANES.iter().zip(gesture.lanes) {
+        if lane.len != 0 {
+            let points = lane.points[..usize::from(lane.len)].iter().map(|p| format!("{}, {}", p.position, p.value)).collect::<Vec<_>>().join(", ");
+            out.push_str(&format!(", {name}: ({points})"));
+        }
+    }
+    out
 }
 
 fn rational_source(value: Rational) -> String {

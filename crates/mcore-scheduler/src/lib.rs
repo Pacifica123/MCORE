@@ -100,6 +100,7 @@ pub struct ScheduledNote {
     legato_from: Option<usize>,
     legato_to: Option<usize>,
     body_index: Option<usize>,
+    gate: PerformanceGate,
 }
 
 impl ScheduledNote {
@@ -140,6 +141,10 @@ impl ScheduledNote {
     }
 
     pub fn performance_gate(&self) -> PerformanceGate {
+        self.gate
+    }
+
+    fn prepare_gate(&mut self, rate: u32) -> Result<(), ScheduleError> {
         let off_frame = if self.articulation() == mcore_domain::Articulation::Staccato {
             let frames = self.end_frame - self.start_frame;
             self.start_frame
@@ -148,10 +153,15 @@ impl ScheduledNote {
         } else {
             self.end_frame
         };
-        PerformanceGate {
-            on_frame: self.start_frame,
-            off_frame,
+        let frames = |ms: u16| (i64::from(ms) * i64::from(rate) + 500) / 1000;
+        self.gate = PerformanceGate {
+            on_frame: self.start_frame.saturating_add(frames(self.performance.gate_delay_ms)),
+            off_frame: off_frame.saturating_sub(frames(self.performance.gate_trim_ms)),
+        };
+        if self.gate.on_frame >= self.gate.off_frame {
+            return Err(ScheduleError::InvalidGesture { event_id: self.event_id.clone(), reason: "gate delay/trim leaves no sounding frames" });
         }
+        Ok(())
     }
 
     pub const fn frequency_hz(&self) -> f64 {
@@ -604,19 +614,22 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
                 legato_from: None,
                 legato_to: None,
                 body_index: None,
+                gate: PerformanceGate { on_frame: start_frame, off_frame: end_frame },
             });
         }
     }
 
     let resolved = arrangement::resolve(document, &clocks, scheduled, route)?;
     let mut scheduled = resolved.notes;
+    for note in &mut scheduled { note.prepare_gate(sample_rate.get())?; }
     scheduled.sort_by(|left, right| {
-        left.start_frame
-            .cmp(&right.start_frame)
+        left.gate.on_frame
+            .cmp(&right.gate.on_frame)
             .then_with(|| left.track_id.cmp(&right.track_id))
             .then_with(|| left.event_id.cmp(&right.event_id))
     });
     prepare_legato(&mut scheduled);
+    prepare_strings(&mut scheduled, sample_rate.get())?;
     let mut bodies = Vec::<InstrumentBody>::new();
     for note in &mut scheduled {
         if let InstrumentKind::Synth(t) = note.instrument_kind {
@@ -635,7 +648,7 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
             }
         }
     }
-    let first_frame = scheduled.first().map(ScheduledNote::start_frame);
+    let first_frame = scheduled.iter().map(ScheduledNote::start_frame).min();
     let end_frame = resolved
         .end_frame
         .or_else(|| scheduled.iter().map(ScheduledNote::end_frame).max());
@@ -661,7 +674,7 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
 fn prepare_legato(notes: &mut [ScheduledNote]) {
     let mut tracks: HashMap<TrackId, Vec<usize>> = HashMap::new();
     for (i, note) in notes.iter().enumerate() {
-        if matches!(note.instrument_kind, InstrumentKind::Synth(_)) {
+        if matches!(note.instrument_kind, InstrumentKind::Synth(t) if t.strings_mhz == [0; 4]) {
             tracks.entry(note.track_id.clone()).or_default().push(i);
         }
     }
@@ -685,6 +698,7 @@ fn prepare_legato(notes: &mut [ScheduledNote]) {
                 && notes[b].articulation() != mcore_domain::Articulation::Staccato
                 && isolated[position]
                 && isolated[position + 1]
+                && notes[a].gate.off_frame == notes[b].gate.on_frame
                 && notes[a].end_frame == notes[b].start_frame
                 && notes[a].instrument_id == notes[b].instrument_id
                 && notes[a].arrangement_visit == notes[b].arrangement_visit
@@ -694,6 +708,55 @@ fn prepare_legato(notes: &mut [ScheduledNote]) {
             }
         }
     }
+}
+
+/// Prepared contact schedule for one bow per instrument instance. A roll is
+/// explicit gate delay/trim, not a mutation of score events.
+fn prepare_strings(notes: &mut [ScheduledNote], rate: u32) -> Result<(), ScheduleError> {
+    let mut contacts = HashMap::<(InstrumentId, usize), [Option<usize>; 4]>::new();
+    for i in 0..notes.len() {
+        let InstrumentKind::Synth(t) = notes[i].instrument_kind else { continue; };
+        let id = notes[i].performance.string_id;
+        let enabled = t.strings_mhz != [0; 4];
+        if !enabled && id == 0 { continue; }
+        let fail = |reason| ScheduleError::InvalidGesture { event_id: notes[i].event_id.clone(), reason };
+        if !enabled || id == 0 { return Err(fail("physical string layout requires string_id 1..=4 on every note")); }
+        let string = usize::from(id - 1);
+        let open = f64::from(t.strings_mhz[string]) / 1000.0;
+        if notes[i].frequency_hz < open * 2f64.powf(-0.1 / 1200.0) {
+            return Err(fail("pitch is below selected open string"));
+        }
+        let current = notes[i].gate.on_frame;
+        let key = (notes[i].instrument_id.clone(), notes[i].output_bus_index);
+        let strings = contacts.entry(key).or_insert([None; 4]);
+        let mut active = [false; 4];
+        for (j, previous) in strings.iter().enumerate() {
+            active[j] = previous.is_some_and(|p| notes[p].gate.off_frame > current);
+        }
+        if active[string] { return Err(fail("two simultaneous pitches on one physical string")); }
+        active[string] = true;
+        let count = active.iter().filter(|a| **a).count();
+        let adjacent = active.windows(2).any(|p| p[0] && p[1]);
+        if count > 2 || (count == 2 && !adjacent) { return Err(fail("bow contact requires at most two adjacent strings; use gate_delay_ms/gate_trim_ms for rolls")); }
+        if let Some(p) = strings[string] {
+            if notes[i].articulation() == mcore_domain::Articulation::Legato
+                && notes[p].articulation() != mcore_domain::Articulation::Staccato
+                && notes[p].arrangement_visit == notes[i].arrangement_visit
+                && current.saturating_sub(notes[p].gate.off_frame) <= i64::from(rate) * 80 / 1000
+            {
+                notes[p].legato_to = Some(i);
+                notes[i].legato_from = Some(p);
+            }
+        }
+        // Open strings cannot use finger vibrato by default. Explicit curves are retained.
+        if (notes[i].frequency_hz / open).log2().abs() * 1200.0 <= 0.1 && notes[i].performance.lanes[4].len == 0 {
+            let lane = &mut notes[i].performance.lanes[4];
+            lane.len = 2;
+            lane.points[1].position = 1000;
+        }
+        strings[string] = Some(i);
+    }
+    Ok(())
 }
 
 fn stereo_gains(velocity: UnitValue, pan: BipolarValue) -> (f32, f32) {
@@ -709,6 +772,7 @@ fn stereo_gains(velocity: UnitValue, pan: BipolarValue) -> (f32, f32) {
 pub enum ScheduleError {
     InvalidDocument(DocumentError),
     InvalidBodyMode { event_id: EventId, sample_rate: u32 },
+    InvalidGesture { event_id: EventId, reason: &'static str },
     TooManyEvents,
     ZeroBlockSize,
     MissingClock(String),
@@ -784,6 +848,7 @@ impl fmt::Display for ScheduleError {
         match self {
             Self::InvalidDocument(error) => write!(formatter, "invalid document: {error}"),
             Self::InvalidBodyMode { event_id, sample_rate } => write!(formatter, "body mode at or above Nyquist for {event_id} at {sample_rate} Hz"),
+            Self::InvalidGesture { event_id, reason } => write!(formatter, "invalid gesture for {event_id}: {reason}"),
             Self::TooManyEvents => write!(formatter, "event count exceeds addressable memory"),
             Self::ZeroBlockSize => write!(formatter, "scheduler block size must be positive"),
             Self::MissingClock(id) => write!(formatter, "cannot schedule missing clock {id:?}"),
@@ -915,6 +980,7 @@ impl Error for ScheduleError {
             Self::Pitch { source, .. } => Some(source),
             Self::TooManyEvents
             | Self::InvalidBodyMode { .. }
+            | Self::InvalidGesture { .. }
             | Self::ZeroBlockSize
             | Self::MissingClock(_)
             | Self::MissingInstrument(_)

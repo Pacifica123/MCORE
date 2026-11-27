@@ -190,6 +190,8 @@ pub struct PartialTarget {
 pub struct Timbre {
     pub acoustic_body: BodyModel,
     pub partials: [Option<PartialTarget>; 32],
+    /// Open-string frequencies in millihertz, low to high; all zero disables constraints.
+    pub strings_mhz: [u32; 4],
     pub harmonics: u8,
     pub body_hz: u32,
     pub brightness: u8,
@@ -233,6 +235,7 @@ impl Default for Timbre {
         Self {
             acoustic_body: BodyModel::default(),
             partials: [None; 32],
+            strings_mhz: [0; 4],
             harmonics: 8,
             body_hz: 0,
             brightness: 60,
@@ -275,7 +278,10 @@ impl Default for Timbre {
 
 impl Timbre {
     pub fn is_valid(self) -> bool {
-        self.acoustic_body.is_valid()
+        (self.strings_mhz == [0; 4] || (self.physical_voice
+            && self.strings_mhz.iter().all(|hz| (20000..=20000000).contains(hz))
+            && self.strings_mhz.windows(2).all(|p| p[0] < p[1])))
+            && self.acoustic_body.is_valid()
             && (!self.acoustic_body.enabled || (self.physical_voice && self.resonance_mix == 0))
             && self.partials.iter().flatten().all(|p| {
                 (-1000..=1000).contains(&p.start) && (-1000..=1000).contains(&p.end)
@@ -677,6 +683,53 @@ impl Articulation {
     }
 }
 
+/// Piecewise-linear performer trajectory; positions are in gate permille.
+/// Value units are defined by the lane (see GESTURE_LANES).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct GesturePoint {
+    pub position: u16,
+    pub value: i16,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct GestureLane {
+    pub len: u8,
+    pub points: [GesturePoint; 8],
+}
+
+pub const GESTURE_LANES: [(&str, i16, i16); 10] = [
+    ("excitation_curve", 0, 100), ("brightness_curve", 0, 100),
+    ("noise_curve", 0, 100), ("pitch_curve", -1200, 1200),
+    ("vibrato_depth", 0, 100), ("vibrato_rate", 100, 20000),
+    ("attack_curve", 0, 100), ("bow_speed", 0, 100),
+    ("bow_force", 0, 100), ("bow_position", 0, 100),
+];
+
+impl GestureLane {
+    pub fn valid(self, min: i16, max: i16) -> bool {
+        let len = usize::from(self.len);
+        if len == 0 { return true; }
+        if !(2..=8).contains(&len) { return false; }
+        let points = &self.points[..len];
+        points[0].position == 0 && points[len - 1].position == 1000
+            && points.iter().all(|p| (min..=max).contains(&p.value))
+            && points.windows(2).all(|pair| pair[0].position < pair[1].position)
+    }
+
+    pub fn value(&self, progress: f64, default: f64) -> f64 {
+        if self.len == 0 { return default; }
+        let points = &self.points[..usize::from(self.len).min(8)];
+        let position = progress.clamp(0.0, 1.0) * 1000.0;
+        for pair in points.windows(2) {
+            if position <= f64::from(pair[1].position) {
+                let t = (position - f64::from(pair[0].position)) / f64::from(pair[1].position - pair[0].position);
+                return f64::from(pair[0].value) + t * f64::from(pair[1].value - pair[0].value);
+            }
+        }
+        f64::from(points[points.len() - 1].value)
+    }
+}
+
 /// Performer intent attached to a note, separate from pitch and score time.
 /// Pressure is a normalized excitation control, not a physical force in newtons.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -684,6 +737,11 @@ pub struct PerformanceGesture {
     pub articulation: Articulation,
     pub pressure_start: u8,
     pub pressure_end: u8,
+    /// 0 = unrestricted synth; 1..=4 select a physical string, low to high.
+    pub string_id: u8,
+    pub gate_delay_ms: u16,
+    pub gate_trim_ms: u16,
+    pub lanes: [GestureLane; 10],
 }
 
 impl PerformanceGesture {
@@ -691,7 +749,22 @@ impl PerformanceGesture {
         articulation: Articulation::Normal,
         pressure_start: 100,
         pressure_end: 100,
+        string_id: 0,
+        gate_delay_ms: 0,
+        gate_trim_ms: 0,
+        lanes: [GestureLane { len: 0, points: [GesturePoint { position: 0, value: 0 }; 8] }; 10],
     };
+
+    pub fn has_extended_controls(self) -> bool {
+        self.string_id != 0 || self.gate_delay_ms != 0 || self.gate_trim_ms != 0
+            || self.lanes.iter().any(|lane| lane.len != 0)
+    }
+
+    pub fn valid(self) -> bool {
+        self.pressure_start <= 100 && self.pressure_end <= 100 && self.string_id <= 4
+            && self.gate_delay_ms <= 2000 && self.gate_trim_ms <= 2000
+            && self.lanes.iter().zip(GESTURE_LANES).all(|(lane, (_, min, max))| lane.valid(min, max))
+    }
 }
 
 impl Default for PerformanceGesture {
@@ -1230,9 +1303,8 @@ impl ProjectDocument {
 
             for note in track.notes() {
                 let gesture = note.performance();
-                if gesture.pressure_start > 100
-                    || gesture.pressure_end > 100
-                    || ((gesture.pressure_start != 100 || gesture.pressure_end != 100)
+                if !gesture.valid()
+                    || ((gesture.pressure_start != 100 || gesture.pressure_end != 100 || gesture.has_extended_controls())
                         && !matches!(instrument_kinds.get(track.instrument().as_str()),
                             Some(InstrumentKind::Synth(t)) if t.physical_voice))
                 {
@@ -1703,7 +1775,7 @@ impl fmt::Display for DocumentError {
             }
             Self::InvalidPerformance { event_id } => write!(
                 formatter,
-                "pressure requires physical_voice: 1 and values in 0..=100 for {event_id}"
+                "invalid performance controls for {event_id}; pressure/curves/string/gate require physical_voice: 1 and documented ranges"
             ),
             Self::UnsupportedArticulation { event_id } => write!(
                 formatter,

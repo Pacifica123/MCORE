@@ -305,6 +305,10 @@ impl Parser<'_> {
                 }
             };
             match key.text.as_str() {
+                "string1_mhz" if (20000..=20000000).contains(&n) => t.strings_mhz[0] = n,
+                "string2_mhz" if (20000..=20000000).contains(&n) => t.strings_mhz[1] = n,
+                "string3_mhz" if (20000..=20000000).contains(&n) => t.strings_mhz[2] = n,
+                "string4_mhz" if (20000..=20000000).contains(&n) => t.strings_mhz[3] = n,
                 "acoustic_body" if n <= 1 => preset = n == 1,
                 "body_dry" if n <= 100 => t.acoustic_body.dry_pct = n as u8,
                 "body_coupling" if n <= 100 => t.acoustic_body.coupling_pct = n as u8,
@@ -1307,6 +1311,8 @@ impl Parser<'_> {
         let mut articulation = None;
         let mut pressure_start = None;
         let mut pressure_end = None;
+        let mut gesture = mcore_domain::PerformanceGesture::DEFAULT;
+        let mut extra_seen = std::collections::HashSet::new();
 
         if self.at(SyntaxTokenKind::Comma) {
             self.bump();
@@ -1336,6 +1342,42 @@ impl Parser<'_> {
                     self.error_current("MCL100", "expected ',' between note fields");
                     break;
                 }
+                continue;
+            }
+            if let Some(index) = mcore_domain::GESTURE_LANES.iter().position(|(name, _, _)| *name == field.text.as_str()) {
+                if !extra_seen.insert(field.text.clone()) { self.error(field.span, "MCL102", "duplicate gesture lane"); }
+                let (_, min, max) = mcore_domain::GESTURE_LANES[index];
+                self.expect(SyntaxTokenKind::LeftParenthesis, "expected curve (position,value,...)")?;
+                let mut lane = mcore_domain::GestureLane::default();
+                loop {
+                    let (pos, span) = self.parse_signed_integer()?;
+                    self.expect(SyntaxTokenKind::Comma, "expected ',' between curve position and value")?;
+                    let (val, _) = self.parse_signed_integer()?;
+                    if !(0..=1000).contains(&pos) || !(i64::from(min)..=i64::from(max)).contains(&val) || lane.len >= 8 {
+                        self.error(span, "MCL103", format!("{} requires 2..=8 points, positions 0..=1000 and values {min}..={max}", field.text));
+                        return None;
+                    }
+                    lane.points[usize::from(lane.len)] = mcore_domain::GesturePoint { position: pos as u16, value: val as i16 };
+                    lane.len += 1;
+                    if !self.at(SyntaxTokenKind::Comma) { break; }
+                    self.bump();
+                }
+                self.expect(SyntaxTokenKind::RightParenthesis, "expected ')' after curve")?;
+                if !lane.valid(min, max) { self.error(field.span, "MCL103", "curve must start at 0, end at 1000, and strictly increase in position"); }
+                gesture.lanes[index] = lane;
+                if self.at(SyntaxTokenKind::Comma) { self.bump(); } else if !self.at(SyntaxTokenKind::RightParenthesis) { self.error_current("MCL100", "expected ',' between note fields"); break; }
+                continue;
+            }
+            if matches!(field.text.as_str(), "string_id" | "gate_delay_ms" | "gate_trim_ms") {
+                let (n, span) = self.parse_signed_integer()?;
+                if !extra_seen.insert(field.text.clone()) { self.error(field.span, "MCL102", "duplicate gesture field"); }
+                match field.text.as_str() {
+                    "string_id" if (1..=4).contains(&n) => gesture.string_id = n as u8,
+                    "gate_delay_ms" if (0..=2000).contains(&n) => gesture.gate_delay_ms = n as u16,
+                    "gate_trim_ms" if (0..=2000).contains(&n) => gesture.gate_trim_ms = n as u16,
+                    _ => self.error(span, "MCL103", "string_id must be 1..=4, gate delay/trim 0..=2000 ms"),
+                }
+                if self.at(SyntaxTokenKind::Comma) { self.bump(); } else if !self.at(SyntaxTokenKind::RightParenthesis) { self.error_current("MCL100", "expected ',' between note fields"); break; }
                 continue;
             }
             if matches!(field.text.as_str(), "pressure_start" | "pressure_end") {
@@ -1402,6 +1444,7 @@ impl Parser<'_> {
                 articulation: articulation.unwrap_or_default(),
                 pressure_start: pressure_start.unwrap_or(100),
                 pressure_end: pressure_end.or(pressure_start).unwrap_or(100),
+                ..gesture
             },
             span: start.cover(closing.span),
         })
