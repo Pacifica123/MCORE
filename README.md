@@ -494,3 +494,14 @@ and numerical qualification via `python3 -B tools/physics/check_strings.py`.
 PH4 adds [physical coupling and radiation](docs/physics/physical-coupling.md):
 energy-audited two-way string/body links, radiation resistance and separate
 compact-source pressure observation. Run `python3 -B tools/physics/check_coupling.py`.
+
+### PH5 — Physical Instrument Runtime (experimental, offline)
+
+`instrument lab = builtin.physics()` routes a PH3 string + PH2 body coupled
+by PH4 into the existing mixer. Notes control forces; physical state survives
+between gates. Fixed-tuned resonators are keyed by track, instrument, bus and
+resolved Hz, not by note ID. The first example is a synthetic witness, not
+a measured acoustic instrument. Use `mcore probe examples/physics-runtime`
+or `mcore render examples/physics-runtime --tail-frames 24000 --output ph5.wav`.
+See [the PH5 contract](docs/physics/instrument-runtime.md) for limits and
+`python3 -B tools/physics/check_runtime.py` for native qualification.

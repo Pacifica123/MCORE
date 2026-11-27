@@ -31,6 +31,8 @@ jobs:
         run: python3 -B tools/physics/check_strings.py
       - name: PH4 native physical coupling qualification
         run: python3 -B tools/physics/check_coupling.py
+      - name: PH5 native instrument runtime qualification
+        run: python3 -B tools/physics/check_runtime.py
       - name: Install JACK build metadata
         run: sudo apt-get update && sudo apt-get install -y pkg-config libjack-jackd2-dev
       - name: Compile optional JACK backend

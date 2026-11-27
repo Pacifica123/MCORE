@@ -360,6 +360,7 @@ impl Timbre {
 pub enum InstrumentKind {
     Synth(Timbre),
     BuiltinSine,
+    BuiltinPhysics,
     BuiltinSampler,
 }
 
@@ -1169,7 +1170,12 @@ impl ProjectDocument {
                 }
             }
             match (instrument.kind(), instrument.audio_asset()) {
-                (InstrumentKind::BuiltinSine | InstrumentKind::Synth(_), None) => {}
+                (
+                    InstrumentKind::BuiltinSine
+                    | InstrumentKind::BuiltinPhysics
+                    | InstrumentKind::Synth(_),
+                    None,
+                ) => {}
                 (InstrumentKind::BuiltinSampler, Some(asset))
                     if audio_assets.contains(asset.as_str()) => {}
                 (InstrumentKind::BuiltinSampler, Some(asset)) => {
@@ -1180,7 +1186,12 @@ impl ProjectDocument {
                         asset.as_str(),
                     ));
                 }
-                (InstrumentKind::BuiltinSine | InstrumentKind::Synth(_), Some(_))
+                (
+                    InstrumentKind::BuiltinSine
+                    | InstrumentKind::BuiltinPhysics
+                    | InstrumentKind::Synth(_),
+                    Some(_),
+                )
                 | (InstrumentKind::BuiltinSampler, None) => {
                     return Err(DocumentError::InvalidInstrumentAsset {
                         instrument_id: instrument.id().as_str().to_owned(),
@@ -1365,10 +1376,24 @@ impl ProjectDocument {
 
             for note in track.notes() {
                 let gesture = note.performance();
+                let physics = matches!(
+                    instrument_kinds.get(track.instrument().as_str()),
+                    Some(InstrumentKind::BuiltinPhysics)
+                );
+                if physics
+                    && (gesture.string_id != 0
+                        || gesture.lanes.iter().any(|lane| lane.len != 0)
+                        || note.pan().get() != Rational::ZERO)
+                {
+                    return Err(DocumentError::InvalidPerformance {
+                        event_id: note.id().as_str().to_owned(),
+                    });
+                }
                 if !gesture.valid()
                     || ((gesture.pressure_start != 100
                         || gesture.pressure_end != 100
                         || gesture.has_extended_controls())
+                        && !physics
                         && !matches!(instrument_kinds.get(track.instrument().as_str()),
                             Some(InstrumentKind::Synth(t)) if t.physical_voice))
                 {
@@ -1839,7 +1864,7 @@ impl fmt::Display for DocumentError {
             }
             Self::InvalidPerformance { event_id } => write!(
                 formatter,
-                "invalid performance controls for {event_id}; pressure/curves/string/gate require physical_voice: 1 and documented ranges"
+                "invalid performance controls for {event_id}; use documented instrument-specific control ranges (PH5 supports pressure/gate timing and centered notes only)"
             ),
             Self::UnsupportedArticulation { event_id } => write!(
                 formatter,

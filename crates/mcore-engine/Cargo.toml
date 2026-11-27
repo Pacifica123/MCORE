@@ -11,6 +11,7 @@ publish = false
 mcore-capture = { path = "../mcore-capture" }
 mcore-domain = { path = "../mcore-domain" }
 mcore-mixer = { path = "../mcore-mixer" }
+mcore-physics = { path = "../mcore-physics" }
 mcore-plugin = { path = "../mcore-plugin" }
 mcore-scheduler = { path = "../mcore-scheduler" }
 mcore-spatial = { path = "../mcore-spatial" }

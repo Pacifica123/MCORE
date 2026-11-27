@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod headless;
+mod physics_runtime;
 mod sine;
 
 pub use headless::{HeadlessBackend, HeadlessError, HeadlessReport};

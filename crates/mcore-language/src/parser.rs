@@ -406,6 +406,7 @@ impl Parser<'_> {
         )?;
         let kind = match kind_name.text.as_str() {
             "sine" => InstrumentKindSyntax::BuiltinSine,
+            "physics" => InstrumentKindSyntax::BuiltinPhysics,
             "synth" => InstrumentKindSyntax::Synth(self.parse_timbre()?),
             "sampler" => {
                 let field = self.expect_name("expected sampler field 'asset'")?;
@@ -446,7 +447,7 @@ impl Parser<'_> {
                     kind_name.span,
                     "MCL103",
                     format!(
-                        "unknown builtin instrument {unknown:?}; expected sine, synth or sampler"
+                        "unknown builtin instrument {unknown:?}; expected sine, synth, physics or sampler"
                     ),
                 );
                 InstrumentKindSyntax::BuiltinSine

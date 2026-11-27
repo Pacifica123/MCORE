@@ -14,7 +14,9 @@ mod physical;
 use physical::{PerformanceAction, PhysicalVoice};
 #[path = "body.rs"]
 mod body;
+use crate::physics_runtime::PhysicsRuntime;
 use body::BodyRuntime;
+use mcore_physics::PhysicsError;
 
 #[derive(Clone, Copy, Debug)]
 struct Voice {
@@ -435,6 +437,8 @@ pub struct SineEngine {
     snapshot: Arc<ExecutionSnapshot>,
     voices: Vec<Voice>,
     bodies: Vec<BodyRuntime>,
+    physics: PhysicsRuntime,
+    physics_failed: bool,
     mixer: MixerRuntime,
     plugins: PluginGraphRuntime,
     spatial_source_blocks: Vec<Vec<StereoFrame>>,
@@ -470,6 +474,10 @@ impl SineEngine {
             return Err(EngineConfigError::ZeroVoices);
         }
 
+        if !offline_plugins && PhysicsRuntime::has_notes(&snapshot) {
+            return Err(EngineConfigError::PhysicsOfflineOnly);
+        }
+        let physics = PhysicsRuntime::prepare(&snapshot).map_err(EngineConfigError::Physics)?;
         let mixer = MixerRuntime::new(snapshot.mixer()).map_err(EngineConfigError::Mixer)?;
         let plugins = if offline_plugins {
             PluginGraphRuntime::new_offline(
@@ -496,6 +504,8 @@ impl SineEngine {
         let mut engine = Self {
             snapshot,
             bodies,
+            physics,
+            physics_failed: false,
             voices: vec![Voice::default(); maximum_voices],
             mixer,
             plugins,
@@ -517,6 +527,11 @@ impl SineEngine {
 
     pub const fn frame(&self) -> i64 {
         self.frame
+    }
+
+    /// PH5 uses an allocating reference solver and is offline-only.
+    pub fn requires_offline_physics(&self) -> bool {
+        PhysicsRuntime::has_notes(&self.snapshot)
     }
 
     pub fn maximum_voices(&self) -> usize {
@@ -543,6 +558,9 @@ impl SineEngine {
         &mut self,
         snapshot: Arc<ExecutionSnapshot>,
     ) -> Result<Arc<ExecutionSnapshot>, SnapshotSwapError> {
+        if PhysicsRuntime::has_notes(&snapshot) || PhysicsRuntime::has_notes(&self.snapshot) {
+            return Err(SnapshotSwapError::PhysicsSnapshotUnsupported);
+        }
         if snapshot.sample_rate() != self.snapshot.sample_rate() {
             return Err(SnapshotSwapError::SampleRateMismatch {
                 current: self.snapshot.sample_rate().get(),
@@ -691,6 +709,9 @@ impl SineEngine {
         frames: usize,
         mut capture: Option<&mut CaptureProcessor>,
     ) -> Result<ProcessReport, ProcessError> {
+        if self.physics_failed {
+            return Err(ProcessError::PhysicsResetRequired);
+        }
         if frames > self.snapshot.block_frames() {
             return Err(ProcessError::BlockExceedsPreparedSize {
                 requested: frames,
@@ -818,6 +839,16 @@ impl SineEngine {
                 let output = body.next();
                 self.mixer.add_input(body.bus_index, output);
             }
+            for resonator in self.physics.resonators_mut() {
+                let output = match resonator.step(self.frame) {
+                    Ok(output) => output,
+                    Err(error) => {
+                        self.physics_failed = true;
+                        return Err(ProcessError::Physics(error));
+                    }
+                };
+                self.mixer.add_input(resonator.bus_index(), output);
+            }
             let tap_bus = capture
                 .as_deref()
                 .map(|capture| capture.config().source_bus_index());
@@ -896,6 +927,8 @@ impl SineEngine {
     }
 
     pub fn reset(&mut self) {
+        self.physics.reset();
+        self.physics_failed = false;
         self.voices.fill(Voice::default());
         for body in &mut self.bodies {
             body.reset();
@@ -977,6 +1010,11 @@ impl SineEngine {
 
     fn activate(&mut self, note_index: usize, frame: i64) {
         let note = &self.snapshot.notes()[note_index];
+        // PH gates are consumed by the persistent resonator schedule, never the
+        // note voice pool. trigger_ready still counts them exactly once.
+        if note.instrument_kind() == InstrumentKind::BuiltinPhysics {
+            return;
+        }
         let gate_frame = note.performance_gate().off_frame;
         if frame >= gate_frame {
             return;
@@ -998,6 +1036,7 @@ impl SineEngine {
         let mut right_gain = note.right_gain();
         let source = match note.instrument_kind() {
             InstrumentKind::BuiltinSine => VoiceSource::Sine,
+            InstrumentKind::BuiltinPhysics => unreachable!("PH note bypasses voice pool"),
             InstrumentKind::Synth(t) => {
                 let seed = note_seed(note.event_id().as_str(), note.start_frame());
                 let seed = if t.human_seed == 0 {
@@ -1122,6 +1161,8 @@ impl SineEngine {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EngineConfigError {
     ZeroVoices,
+    PhysicsOfflineOnly,
+    Physics(PhysicsError),
     Mixer(MixerConfigError),
     Plugins(PluginRuntimeConfigError),
 }
@@ -1129,6 +1170,11 @@ pub enum EngineConfigError {
 impl fmt::Display for EngineConfigError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::PhysicsOfflineOnly => write!(
+                formatter,
+                "PH5 requires offline rendering; realtime solver is not qualified"
+            ),
+            Self::Physics(error) => write!(formatter, "PH5 preparation failed: {error}"),
             Self::ZeroVoices => write!(formatter, "maximum voice count must be greater than zero"),
             Self::Mixer(error) => error.fmt(formatter),
             Self::Plugins(error) => error.fmt(formatter),
@@ -1145,6 +1191,7 @@ pub enum SnapshotSwapError {
     PluginGraphMismatch,
     SpatialSceneMismatch,
     BodyLayoutMismatch,
+    PhysicsSnapshotUnsupported,
 }
 
 impl fmt::Display for SnapshotSwapError {
@@ -1167,6 +1214,10 @@ impl fmt::Display for SnapshotSwapError {
             Self::PluginGraphMismatch => write!(
                 formatter,
                 "cannot replace the prepared plugin graph inside the audio callback; restart the realtime session"
+            ),
+            Self::PhysicsSnapshotUnsupported => write!(
+                formatter,
+                "PH5 snapshot replacement is unsupported; restart the offline render"
             ),
             Self::BodyLayoutMismatch => write!(
                 formatter,
@@ -1195,6 +1246,9 @@ pub enum ProcessError {
     SnapshotPluginGraphMismatch,
     SnapshotSpatialSceneMismatch,
     SnapshotBodyLayoutMismatch,
+    SnapshotPhysicsUnsupported,
+    PhysicsResetRequired,
+    Physics(PhysicsError),
 }
 
 impl fmt::Display for ProcessError {
@@ -1240,6 +1294,14 @@ impl fmt::Display for ProcessError {
                 formatter,
                 "realtime plugin graph changed; restart the session to rebuild isolated hosts"
             ),
+            Self::PhysicsResetRequired => write!(
+                formatter,
+                "PH5 aborted a frame; reset before processing again"
+            ),
+            Self::SnapshotPhysicsUnsupported => {
+                write!(formatter, "PH5 snapshot replacement is unsupported")
+            }
+            Self::Physics(error) => write!(formatter, "PH5 simulation failed: {error}"),
             Self::SnapshotBodyLayoutMismatch => write!(
                 formatter,
                 "acoustic body layout changed; restart realtime session"
@@ -1274,6 +1336,7 @@ impl From<SnapshotSwapError> for ProcessError {
             SnapshotSwapError::PluginGraphMismatch => Self::SnapshotPluginGraphMismatch,
             SnapshotSwapError::SpatialSceneMismatch => Self::SnapshotSpatialSceneMismatch,
             SnapshotSwapError::BodyLayoutMismatch => Self::SnapshotBodyLayoutMismatch,
+            SnapshotSwapError::PhysicsSnapshotUnsupported => Self::SnapshotPhysicsUnsupported,
         }
     }
 }

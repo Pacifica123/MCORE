@@ -221,6 +221,7 @@ pub struct InstrumentBody {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExecutionSnapshot {
+    physics_resonator_count: usize,
     bodies: Vec<InstrumentBody>,
     sample_rate: SampleRate,
     block_frames: usize,
@@ -236,6 +237,10 @@ pub struct ExecutionSnapshot {
 }
 
 impl ExecutionSnapshot {
+    pub const fn physics_resonator_count(&self) -> usize {
+        self.physics_resonator_count
+    }
+
     pub const fn sample_rate(&self) -> SampleRate {
         self.sample_rate
     }
@@ -540,7 +545,9 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
             .copied()
             .ok_or_else(|| ScheduleError::MissingInstrument(track.instrument().clone()))?;
         let sample_asset_index = match instrument.kind() {
-            InstrumentKind::BuiltinSine | InstrumentKind::Synth(_) => None,
+            InstrumentKind::BuiltinSine
+            | InstrumentKind::BuiltinPhysics
+            | InstrumentKind::Synth(_) => None,
             InstrumentKind::BuiltinSampler => {
                 let asset_id = instrument.audio_asset().ok_or_else(|| {
                     ScheduleError::MissingInstrumentAsset(instrument.id().clone())
@@ -643,6 +650,46 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
             .then_with(|| left.track_id.cmp(&right.track_id))
             .then_with(|| left.event_id.cmp(&right.event_id))
     });
+    let mut physics_ports: Vec<(TrackId, InstrumentId, usize, u64, i64)> = Vec::new();
+    for note in &scheduled {
+        if note.instrument_kind != InstrumentKind::BuiltinPhysics {
+            continue;
+        }
+        let invalid = |reason| ScheduleError::InvalidGesture {
+            event_id: note.event_id.clone(),
+            reason,
+        };
+        if !(40.0..=800.0).contains(&note.frequency_hz)
+            || !(44100..=96000).contains(&sample_rate.get())
+        {
+            return Err(invalid(
+                "PH5 requires 40..800 Hz pitches and 44100..96000 Hz sample rate",
+            ));
+        }
+        if note.gate.on_frame < 0 {
+            return Err(invalid("PH5 requires nonnegative resolved gate time"));
+        }
+        let key = (
+            note.track_id.clone(),
+            note.instrument_id.clone(),
+            note.output_bus_index,
+            note.frequency_hz.to_bits(),
+        );
+        if let Some(port) = physics_ports
+            .iter_mut()
+            .find(|p| p.0 == key.0 && p.1 == key.1 && p.2 == key.2 && p.3 == key.3)
+        {
+            if port.4 > note.gate.on_frame {
+                return Err(invalid("overlapping gates on one PH5 resonator"));
+            }
+            port.4 = note.gate.off_frame;
+        } else {
+            if physics_ports.len() >= 32 {
+                return Err(invalid("PH5 maximum 32 prepared resonators"));
+            }
+            physics_ports.push((key.0, key.1, key.2, key.3, note.gate.off_frame));
+        }
+    }
     prepare_legato(&mut scheduled);
     prepare_strings(&mut scheduled, sample_rate.get())?;
     let mut bodies = Vec::<InstrumentBody>::new();
@@ -681,6 +728,7 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
         .or_else(|| scheduled.iter().map(ScheduledNote::end_frame).max());
 
     Ok(ExecutionSnapshot {
+        physics_resonator_count: physics_ports.len(),
         bodies,
         sample_rate,
         block_frames,

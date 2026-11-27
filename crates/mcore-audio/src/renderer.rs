@@ -71,6 +71,9 @@ impl RealtimeRenderer {
         reload: Option<ReloadReceiver>,
         capture: Option<CaptureProcessor>,
     ) -> Result<Self, RendererConfigError> {
+        if engine.requires_offline_physics() {
+            return Err(RendererConfigError::PhysicsOfflineOnly);
+        }
         let end_frame = engine
             .snapshot()
             .end_frame()
@@ -404,6 +407,7 @@ impl RealtimeRenderer {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RendererConfigError {
+    PhysicsOfflineOnly,
     EmptySnapshot,
     EndsBeforeTransportEpoch,
 }
@@ -411,6 +415,7 @@ pub enum RendererConfigError {
 impl std::fmt::Display for RendererConfigError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::PhysicsOfflineOnly => write!(formatter, "PH5 requires offline rendering"),
             Self::EmptySnapshot => write!(formatter, "cannot play an empty execution snapshot"),
             Self::EndsBeforeTransportEpoch => {
                 write!(formatter, "execution snapshot ends before frame zero")
@@ -493,6 +498,28 @@ mod tests {
             )],
             arrangement: None,
         }
+    }
+
+    #[test]
+    fn physics_cannot_enter_realtime_renderer() {
+        let mut document = document_with_duration(Rational::ONE);
+        let id = document.instruments[0].id().clone();
+        document.instruments[0] = Instrument::new(id, InstrumentKind::BuiltinPhysics);
+        let snapshot =
+            Arc::new(prepare_snapshot(&document, SampleRate::new(48000).unwrap()).unwrap());
+        assert!(matches!(
+            SineEngine::new(Arc::clone(&snapshot), 4),
+            Err(mcore_engine::EngineConfigError::PhysicsOfflineOnly)
+        ));
+        let mut engine = SineEngine::new_offline(Arc::clone(&snapshot), 4).unwrap();
+        assert!(matches!(
+            engine.replace_snapshot(snapshot),
+            Err(mcore_engine::SnapshotSwapError::PhysicsSnapshotUnsupported)
+        ));
+        assert!(matches!(
+            RealtimeRenderer::new(engine, PlaybackMode::Once),
+            Err(super::RendererConfigError::PhysicsOfflineOnly)
+        ));
     }
 
     fn engine_with_duration(duration: Rational) -> SineEngine {

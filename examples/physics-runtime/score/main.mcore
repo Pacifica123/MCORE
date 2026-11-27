@@ -1,0 +1,10 @@
+// Synthetic integration witness, not a calibrated acoustic instrument.
+tuning t = edo(19, period: 2/1, reference: 110 Hz)
+clock main = tempo(120 bpm) * meter(4/4)
+instrument lab = builtin.physics()
+bus master = master(gain: 1, pan: 0)
+track lab(clock: main, tuning: t, instrument: lab) -> master {
+    event first at 1/16 from "event:ph5.first" = note(0, duration: 1/16, velocity: 3/4, pressure_start: 25, pressure_end: 100)
+    event again at 3/16 from "event:ph5.again" = note(0, duration: 1/16, velocity: 1/2, pressure_start: 100, pressure_end: 50)
+    event high at 1/4 from "event:ph5.high" = note(52, duration: 1/16, velocity: 3/5)
+}

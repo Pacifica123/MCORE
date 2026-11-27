@@ -149,6 +149,7 @@ dependencies = [
  "mcore-capture",
  "mcore-domain",
  "mcore-mixer",
+ "mcore-physics",
  "mcore-plugin",
  "mcore-scheduler",
  "mcore-spatial",
