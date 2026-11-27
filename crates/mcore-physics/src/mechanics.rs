@@ -225,6 +225,33 @@ impl<const N: usize> Model<N> {
         Joules::new(kinetic + potential)
     }
 
+    pub(crate) fn time_step(&self) -> f64 {
+        self.dt
+    }
+
+    pub(crate) fn port_response(
+        &self,
+        state: &State<N>,
+        weights: &[f64; N],
+        force: &[Newtons; N],
+    ) -> Result<(f64, f64), PhysicsError> {
+        self.energy(state)?;
+        let q = state.displacement.map(Meters::get);
+        let v = state.velocity.map(MetersPerSecond::get);
+        let kq = multiply(&self.stiffness, &q);
+        let rhs =
+            std::array::from_fn(|i| self.mass[i] * v[i] + self.dt / 2.0 * (force[i].get() - kq[i]));
+        let free = dot(weights, &solve(&self.factor, rhs));
+        let y = dot(
+            weights,
+            &solve(&self.factor, weights.map(|w| self.dt / 2.0 * w)),
+        );
+        if !free.is_finite() || !y.is_finite() || y <= 0.0 {
+            return Err(PhysicsError::InvalidParameter);
+        }
+        Ok((free, y))
+    }
+
     /// Force vector held over dt. All coordinates are committed together.
     pub fn step(
         &self,

@@ -476,7 +476,7 @@ Experimental expressive synth extensions: [Expressive synthesis](docs/expressive
 
 Opt-in shared modal body and performer controls: see [P6 acoustic voice](docs/acoustic-voice.md). The P5 path remains the default.
 
-### MCORE Physics (PH1–PH3)
+### MCORE Physics (PH1–PH4)
 
 Independent offline physical reference crate, not yet an audio instrument.
 See [Physics contract](docs/physics/contract.md). Run
@@ -490,3 +490,7 @@ coordinates, modal banks, complex FRF and energy-consistent Duffing. Run
 PH3 adds [distributed vibrations](docs/physics/distributed-vibrations.md):
 flexible/stiff strings, pinned bars, physical point forces, centered losses
 and numerical qualification via `python3 -B tools/physics/check_strings.py`.
+
+PH4 adds [physical coupling and radiation](docs/physics/physical-coupling.md):
+energy-audited two-way string/body links, radiation resistance and separate
+compact-source pressure observation. Run `python3 -B tools/physics/check_coupling.py`.

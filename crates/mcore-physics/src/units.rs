@@ -54,3 +54,6 @@ quantity!(KilogramsPerMeter);
 quantity!(NewtonMetersSquared);
 quantity!(PerSecond);
 quantity!(SquareMetersPerSecond);
+
+quantity!(SquareMeters);
+quantity!(KilogramsPerCubicMeter);

@@ -117,5 +117,5 @@ PH2: [Mechanical dynamics](mechanical-dynamics.md) extends this contract
 with linked coordinates, modal banks, complex admittance and Duffing. The
 PH1 oscillator remains unchanged. No generic solver trait is introduced.
 PH3: [distributed vibrations](distributed-vibrations.md) adds an independent
-FDTD reference for uniform strings and pinned bars. PH4: two-way power-conserving coupling and
-radiation/observation separation. PH5: instrument runtime integration.
+FDTD reference for uniform strings and pinned bars. PH4: [physical coupling](physical-coupling.md) implements a passive two-way
+compliant link and radiation/observation separation. PH5: instrument runtime integration.

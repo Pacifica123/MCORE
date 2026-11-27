@@ -368,22 +368,14 @@ impl Model {
         Joules::new(self.pair_energy(&state.current, &state.previous)?)
     }
 
-    /// Advance t_n -> t_(n+1) using forces at t_n. Failure leaves state unchanged.
-    pub fn step(&self, state: &mut State, forces: &[PointForce]) -> Result<StepReport> {
-        self.check_state(state)?;
-        let f = self.spread(forces)?;
-        let a = self.elastic_acceleration(&state.current);
-        let dt = self.config.dt.get();
-        let mut v = (0..a.len())
-            .map(|i| {
-                if self.pinned(i) {
-                    0.0
-                } else {
-                    (state.current[i] - state.previous[i]) / dt
-                        + 0.5 * dt * (f[i] / self.mass[i] - a[i])
-                }
-            })
-            .collect::<Vec<_>>();
+    pub(crate) fn time_step(&self) -> f64 {
+        self.config.dt.get()
+    }
+    pub(crate) fn grid_intervals(&self) -> usize {
+        self.config.intervals
+    }
+
+    fn solve_centered(&self, mut v: Vec<f64>) -> Vec<f64> {
         for i in 1..v.len() {
             let correction = self.lower[i] * v[i - 1];
             v[i] -= correction;
@@ -393,6 +385,63 @@ impl Model {
         for i in (0..n).rev() {
             v[i] = (v[i] - self.upper[i] * v[i + 1]) / self.diagonal[i];
         }
+        v
+    }
+
+    fn centered_velocity(&self, state: &State, f: &[f64]) -> Vec<f64> {
+        let a = self.elastic_acceleration(&state.current);
+        let dt = self.time_step();
+        let rhs = (0..a.len())
+            .map(|i| {
+                if self.pinned(i) {
+                    0.0
+                } else {
+                    (state.current[i] - state.previous[i]) / dt
+                        + 0.5 * dt * (f[i] / self.mass[i] - a[i])
+                }
+            })
+            .collect();
+        self.solve_centered(rhs)
+    }
+
+    // Affine centered port law v = v_free + Y F. Unit-force response is
+    // algebraic, not a trial step subject to displacement/force limits.
+    pub(crate) fn port_response(
+        &self,
+        state: &State,
+        pos: Meters,
+        forces: &[PointForce],
+    ) -> Result<(f64, f64)> {
+        self.check_state(state)?;
+        let f = self.spread(forces)?;
+        let (i, r) = self.weights(pos)?;
+        let sample = |v: &[f64]| (1.0 - r) * v[i] + r * v[i + 1];
+        let mut rhs = vec![0.0; self.mass.len()];
+        if !self.pinned(i) {
+            rhs[i] = 0.5 * self.time_step() * (1.0 - r) / self.mass[i];
+        }
+        if !self.pinned(i + 1) {
+            rhs[i + 1] = 0.5 * self.time_step() * r / self.mass[i + 1];
+        }
+        let y = sample(&self.solve_centered(rhs));
+        let free = sample(&self.centered_velocity(state, &f));
+        if !y.is_finite() || y <= 0.0 || !free.is_finite() {
+            return Err(PhysicsError::InvalidParameter);
+        }
+        Ok((free, y))
+    }
+
+    pub(crate) fn port_half_position(&self, state: &State, pos: Meters) -> Result<f64> {
+        let (q, v) = self.observe(state, pos)?;
+        Ok(q.get() - 0.5 * self.time_step() * v.get())
+    }
+
+    /// Advance t_n -> t_(n+1) using forces at t_n. Failure leaves state unchanged.
+    pub fn step(&self, state: &mut State, forces: &[PointForce]) -> Result<StepReport> {
+        self.check_state(state)?;
+        let f = self.spread(forces)?;
+        let dt = self.config.dt.get();
+        let v = self.centered_velocity(state, &f);
         self.validate_velocity(&v)?;
         let next = state
             .previous
