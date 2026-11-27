@@ -37,3 +37,13 @@ Four layers: harmonic modes, deterministic colored noise, independent onset nois
 ```mcore
 instrument bow = builtin.synth(harmonics: 24, brightness: 65, harmonic_mix: 85, noise_mix: 5, noise_color: 25, transient_mix: 5, resonance_mix: 5, resonator1_hz: 450, resonator2_hz: 2400)
 ```
+
+## P2 — linked voices
+
+`legato: 1` enables continuity for adjacent, exactly touching monophonic notes on one track in the same arrangement visit. `glide_ms: 0..2000` sets the glide duration (limited to note duration); zero means immediate pitch change with continuous oscillator phase. Defaults are off and zero.
+
+The scheduler computes predecessor/successor indices after arrangement expansion. In the audio callback a surviving predecessor slot transfers harmonic phases, noise counter and resonator state; the next note suppresses retriggered attack and onset transient, the preceding note suppresses release. Modal weights interpolate over up to 5 ms. Glide integrates a linear frequency-ratio correction; high modes taper near Nyquist. Overlaps and chord notes remain independent, and gaps restart voices. Velocity/pan and excitation changes can still step at boundaries. Voice stealing, snapshot replacement and seeking can break continuity; no independent player-controlled voice IDs or polyphonic slur syntax yet.
+
+```mcore
+instrument lead = builtin.synth(legato: 1, glide_ms: 70, attack_ms: 35, release_ms: 90)
+```

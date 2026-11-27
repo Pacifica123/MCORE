@@ -140,6 +140,8 @@ pub struct Timbre {
     pub vibrato_cents: u8,
     pub stiffness: u8,
     pub pick: u8,
+    pub legato: bool,
+    pub glide_ms: u32,
     pub harmonic_mix: u8,
     pub noise_mix: u8,
     pub noise_color: u8,
@@ -171,6 +173,8 @@ impl Default for Timbre {
             vibrato_cents: 0,
             stiffness: 0,
             pick: 0,
+            legato: false,
+            glide_ms: 0,
             harmonic_mix: 100,
             noise_mix: 0,
             noise_color: 50,
@@ -208,6 +212,7 @@ impl Timbre {
             && self.resonator2_hz <= 20000
             && (1..=5000).contains(&self.resonator_decay_ms)
             && (self.resonance_mix == 0 || self.resonator1_hz > 0 || self.resonator2_hz > 0)
+            && self.glide_ms <= 2000
             && self.body_end <= 100
             && self.excitation_start <= 100
             && self.excitation_end <= 100

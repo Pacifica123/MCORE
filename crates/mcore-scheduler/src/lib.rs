@@ -87,6 +87,8 @@ pub struct ScheduledNote {
     left_gain: f32,
     right_gain: f32,
     arrangement_visit: Option<usize>,
+    legato_from: Option<usize>,
+    legato_to: Option<usize>,
 }
 
 impl ScheduledNote {
@@ -140,6 +142,14 @@ impl ScheduledNote {
 
     pub const fn right_gain(&self) -> f32 {
         self.right_gain
+    }
+
+    pub const fn legato_from(&self) -> Option<usize> {
+        self.legato_from
+    }
+
+    pub const fn legato_to(&self) -> Option<usize> {
+        self.legato_to
     }
 
     pub const fn arrangement_visit(&self) -> Option<usize> {
@@ -542,6 +552,8 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
                 left_gain,
                 right_gain,
                 arrangement_visit: None,
+                legato_from: None,
+                legato_to: None,
             });
         }
     }
@@ -554,6 +566,7 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
             .then_with(|| left.track_id.cmp(&right.track_id))
             .then_with(|| left.event_id.cmp(&right.event_id))
     });
+    prepare_legato(&mut scheduled);
     let first_frame = scheduled.first().map(ScheduledNote::start_frame);
     let end_frame = resolved
         .end_frame
@@ -572,6 +585,41 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
         first_frame,
         end_frame,
     })
+}
+
+// Only isolated, touching notes on one track link. Overlapping/polyphonic
+// phrases are intentionally left alone. Resolve after arrangement expansion.
+fn prepare_legato(notes: &mut [ScheduledNote]) {
+    let mut tracks: HashMap<TrackId, Vec<usize>> = HashMap::new();
+    for (i, note) in notes.iter().enumerate() {
+        if matches!(note.instrument_kind, InstrumentKind::Synth(t) if t.legato) {
+            tracks.entry(note.track_id.clone()).or_default().push(i);
+        }
+    }
+    for indices in tracks.values() {
+        let mut isolated = vec![false; indices.len()];
+        let mut previous_end = i64::MIN;
+        for (position, &i) in indices.iter().enumerate() {
+            let note = &notes[i];
+            let next_start = indices
+                .get(position + 1)
+                .map_or(i64::MAX, |&j| notes[j].start_frame);
+            isolated[position] = previous_end <= note.start_frame && next_start >= note.end_frame;
+            previous_end = previous_end.max(note.end_frame);
+        }
+        for (position, pair) in indices.windows(2).enumerate() {
+            let (a, b) = (pair[0], pair[1]);
+            if isolated[position]
+                && isolated[position + 1]
+                && notes[a].end_frame == notes[b].start_frame
+                && notes[a].instrument_id == notes[b].instrument_id
+                && notes[a].arrangement_visit == notes[b].arrangement_visit
+            {
+                notes[a].legato_to = Some(b);
+                notes[b].legato_from = Some(a);
+            }
+        }
+    }
 }
 
 fn stereo_gains(velocity: UnitValue, pan: BipolarValue) -> (f32, f32) {

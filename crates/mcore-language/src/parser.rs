@@ -286,6 +286,8 @@ impl Parser<'_> {
                 "vibrato_cents" if n <= 100 => t.vibrato_cents = n as u8,
                 "stiffness" if n <= 100 => t.stiffness = n as u8,
                 "pick" if n <= 100 => t.pick = n as u8,
+                "legato" if n <= 1 => t.legato = n == 1,
+                "glide_ms" if n <= 2000 => t.glide_ms = n,
                 "harmonic_mix" if n <= 100 => t.harmonic_mix = n as u8,
                 "noise_mix" if n <= 100 => t.noise_mix = n as u8,
                 "noise_color" if n <= 100 => t.noise_color = n as u8,

@@ -76,6 +76,19 @@ def p1(project):
     render(project, "noise_mix: 101", valid=False)
 
 
+def p2(project):
+    phrase = TRACK.replace("note(0, duration: 2)", "seq(note(0, duration: 1), note(7, duration: 1))")
+    params = "harmonics: 1, attack_ms: 30, release_ms: 40"
+    disconnected = render(project, params, track=phrase)
+    connected = render(project, params + ", legato: 1, glide_ms: 120", track=phrase)
+    assert rms(connected[23500:24500]) > 4 * rms(disconnected[23500:24500])
+    assert connected == render(project, params + ", legato: 1, glide_ms: 120", track=phrase, block=64)
+    assert crossings(connected[24000:26000]) < crossings(connected[30000:32000])
+    assert abs(connected[24000] - connected[23999]) < 1800
+    render(project, "legato: 2", valid=False)
+    render(project, "glide_ms: 2001", valid=False)
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         project = Path(tmp)
@@ -83,6 +96,7 @@ def main():
         shutil.copy(ROOT / "examples/chamber-nineteen/mcore.toml", project)
         p0(project)
         p1(project)
+        p2(project)
     print("PASS: expressive synthesis regressions")
 
 
