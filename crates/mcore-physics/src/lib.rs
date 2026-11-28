@@ -1,6 +1,7 @@
 //! PH1: independent, deterministic f64 physical reference models.
 //! No score, sample rate, audio device, or implicit state reset.
 
+pub mod bowed;
 pub mod coupling;
 pub mod diagnostics;
 pub mod duffing;

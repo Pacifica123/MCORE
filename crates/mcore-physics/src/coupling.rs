@@ -116,6 +116,46 @@ impl<const N: usize> Model<N> {
                 + self.spring_energy(self.gap(state)?),
         )
     }
+    pub(crate) fn external_port_half_position(
+        &self,
+        state: &State<N>,
+        position: Meters,
+    ) -> Result<f64> {
+        self.string.port_half_position(&state.string, position)
+    }
+
+    /// Effective bow mobility including the simultaneous PH4 bridge load.
+    /// No trial force, finite difference, or delayed mechanical feedback.
+    pub(crate) fn external_port_response(
+        &self,
+        state: &State<N>,
+        position: Meters,
+    ) -> Result<(f64, f64)> {
+        let (p0, yp) = self.string.port_response(&state.string, position, &[])?;
+        let (s0, ys) = self
+            .string
+            .port_response(&state.string, self.link.position, &[])?;
+        let zero = [Newtons::new(0.0)?; N];
+        let (b0, yb) = self
+            .body
+            .port_response(&state.body, &self.link.body_weights, &zero)?;
+        let cross = self.string.cross_mobility(position, self.link.position)?;
+        let reverse = self.string.cross_mobility(self.link.position, position)?;
+        if (cross - reverse).abs() > 1e-10 * (1.0 + cross.abs() + reverse.abs()) {
+            return Err(PhysicsError::NumericalFailure);
+        }
+        let load = 1.0 + yb * self.link.radiation_resistance.get();
+        let z = self.link.damping.get() + 0.5 * self.dt * self.link.stiffness.get();
+        let denom = 1.0 + z * (ys + yb / load);
+        let f0 = (self.link.stiffness.get() * self.gap(state)? + z * (s0 - b0 / load)) / denom;
+        let free = p0 - reverse * f0;
+        let mobility = yp - reverse * cross * z / denom;
+        if !free.is_finite() || !mobility.is_finite() || mobility <= 0.0 {
+            return Err(PhysicsError::NumericalFailure);
+        }
+        Ok((free, mobility))
+    }
+
     /// External body forces are generalized forces, string forces are physical
     /// point loads. All state updates are transactional, including on failure.
     pub fn step(

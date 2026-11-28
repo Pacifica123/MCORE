@@ -513,3 +513,13 @@ mechanical body. `python3 -B tools/physics/check_guitar.py` runs native qualific
 For a longer 19-EDO listening witness, render `examples/physics-guitar-demo`
 with `--tail-frames 96000` and a release build. It is a synthetic guitar-like model,
 not a calibrated six-string instrument; no fret dynamics or retuning yet.
+
+### PH7 — Bowed String Dynamics (laboratory)
+
+See [PH7 contract](docs/physics/bowed-string-dynamics.md) and
+[PH6 experiment context](docs/physics/experiments/ph06-observations.md).
+`bow-lab` implements point stick/slip against the PH3/PH4 mechanical load;
+Coulomb control and bounded velocity weakening are independent of the legacy
+synth. `python3 -B tools/physics/check_bow.py` qualifies synthetic mechanics.
+`python3 -B tools/physics/render_bow_lab.py --output-dir /tmp/ph7-listening`
+produces mechanical observation WAVs; not a validated violin preset.

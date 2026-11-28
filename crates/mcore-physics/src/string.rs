@@ -431,6 +431,26 @@ impl Model {
         Ok((free, y))
     }
 
+    /// Cross mobility from a unit point force at `source` to the centered
+    /// transverse velocity at `sensor`, with the same adjoint port weights.
+    pub(crate) fn cross_mobility(&self, source: Meters, sensor: Meters) -> Result<f64> {
+        let (i, r) = self.weights(source)?;
+        let (j, t) = self.weights(sensor)?;
+        let mut rhs = vec![0.0; self.mass.len()];
+        if !self.pinned(i) {
+            rhs[i] = 0.5 * self.time_step() * (1.0 - r) / self.mass[i];
+        }
+        if !self.pinned(i + 1) {
+            rhs[i + 1] = 0.5 * self.time_step() * r / self.mass[i + 1];
+        }
+        let response = self.solve_centered(rhs);
+        let y = (1.0 - t) * response[j] + t * response[j + 1];
+        if !y.is_finite() {
+            return Err(PhysicsError::NumericalFailure);
+        }
+        Ok(y)
+    }
+
     pub(crate) fn port_half_position(&self, state: &State, pos: Meters) -> Result<f64> {
         let (q, v) = self.observe(state, pos)?;
         Ok(q.get() - 0.5 * self.time_step() * v.get())
