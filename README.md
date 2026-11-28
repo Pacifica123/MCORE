@@ -534,3 +534,12 @@ bow trace and raw WAV diagnostics. No new Rust solver or measured instrument.
 Run `python3 -B tools/physics/check_identification.py` (native bridge included).
 Use `--oracle-self-test --keep-fixture /tmp/ph8-fixture` for synthetic data and
 standalone lab examples.
+
+### PH9-A — Spectral Trajectory Laboratory
+
+Independent offline harmonic trajectory extraction, manipulation and native
+Rust resynthesis, plus blind Transfer of Performance A/B/C/D/E experiment.
+See [spectral trajectories and experiment workflow](docs/physics/spectral-trajectories.md)
+and [PH8-R observations](docs/physics/experiments/ph08-r-observations.md).
+Run `python3 -B tools/physics/check_spectral.py` for synthetic/native qualification.
+No new audio-engine path or physical validation claim.

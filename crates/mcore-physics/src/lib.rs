@@ -10,6 +10,7 @@ pub mod oscillator;
 pub mod plucked;
 pub mod ports;
 pub mod radiation;
+pub mod spectral;
 pub mod string;
 pub mod units;
 
