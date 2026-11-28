@@ -523,3 +523,14 @@ Coulomb control and bounded velocity weakening are independent of the legacy
 synth. `python3 -B tools/physics/check_bow.py` qualifies synthetic mechanics.
 `python3 -B tools/physics/render_bow_lab.py --output-dir /tmp/ph7-listening`
 produces mechanical observation WAVs; not a validated violin preset.
+
+### PH8 — Measurement & Identification Laboratory
+
+See [measurement/identification](docs/physics/measurement-identification.md) and
+[measurement plan](docs/physics/experiments/ph08-measurement-plan.md). Offline
+standard-library Python: calibrated periodic force/velocity FRFs, complex weighted
+fit, identifiability and frozen holdout; conditional contact-law comparison,
+bow trace and raw WAV diagnostics. No new Rust solver or measured instrument.
+Run `python3 -B tools/physics/check_identification.py` (native bridge included).
+Use `--oracle-self-test --keep-fixture /tmp/ph8-fixture` for synthetic data and
+standalone lab examples.
