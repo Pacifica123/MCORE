@@ -41,6 +41,8 @@ jobs:
         run: python3 -B tools/physics/check_identification.py
       - name: PH9-A spectral trajectory and transfer qualification
         run: python3 -B tools/physics/check_spectral.py
+      - name: PH9-B1 spectral transfer qualification
+        run: python3 -B tools/physics/check_transfer_qualification.py
       - name: Install JACK build metadata
         run: sudo apt-get update && sudo apt-get install -y pkg-config libjack-jackd2-dev
       - name: Compile optional JACK backend

@@ -543,3 +543,11 @@ See [spectral trajectories and experiment workflow](docs/physics/spectral-trajec
 and [PH8-R observations](docs/physics/experiments/ph08-r-observations.md).
 Run `python3 -B tools/physics/check_spectral.py` for synthetic/native qualification.
 No new audio-engine path or physical validation claim.
+
+### PH9-B1 — Spectral Transfer Qualification
+
+Offline donor reconstruction/identity/pitch/time/clock ablation and phrase
+comparison. Built-in repeats, ≥4 s clip duration and ≥2 s active-material
+proxy; active RMS matched within listening groups. No new solver or generator.
+See [transfer qualification](docs/physics/transfer-qualification.md).
+Run `python3 -B tools/physics/check_transfer_qualification.py` for qualification.

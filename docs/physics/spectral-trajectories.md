@@ -163,3 +163,9 @@ python3 -B tools/physics/transfer_performance.py prepare /tmp/ph9a-inputs/manife
 
 This is a test of the pipeline, not a violin listening test. Native Rust,
 real-recording extraction, transfer and physical validation are separate.
+
+## PH9-B1 follow-up
+
+[Transfer qualification](transfer-qualification.md) isolates loss of perceived
+naturalness in the donor transfer pipeline and generates longer listening WAVs
+with built-in repetitions. The historical A–E workflow remains unchanged.
