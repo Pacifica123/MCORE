@@ -1,14 +1,16 @@
-use crate::contract::{MAX_GENERATED_STEPS, MAX_PATTERN_DEPTH, MAX_REPEAT_COUNT};
+use crate::contract::{
+    MAX_GENERATED_STEPS, MAX_GENERATOR_STATES, MAX_PATTERN_DEPTH, MAX_REPEAT_COUNT,
+};
 use crate::lexer::lex;
 use crate::scalar::{Dimension, Quantity};
 use crate::{
     ArrangementDeclaration, ArrangementSectionSyntax, ArrangementTransitionKindSyntax,
     ArrangementTransitionSyntax, AudioAssetDeclaration, AutomationDeclaration,
     AutomationPointSyntax, BusDeclaration, BusKindSyntax, ClockDeclaration, ClockDefinition,
-    Declaration, Diagnostic, Expression, InstrumentDeclaration, InstrumentKindSyntax, Name,
-    ParameterKindSyntax, ParameterTargetSyntax, RationalLiteral, SendDeclaration, StringLiteral,
-    SyntaxToken, SyntaxTokenKind, SyntaxTree, TextSpan, TrackDeclaration, TrackStatement,
-    Transform, TuningDeclaration,
+    Declaration, Diagnostic, Expression, Generator, InstrumentDeclaration, InstrumentKindSyntax,
+    Name, ParameterKindSyntax, ParameterTargetSyntax, RationalLiteral, SendDeclaration,
+    StringLiteral, SyntaxToken, SyntaxTokenKind, SyntaxTree, TextSpan, TrackDeclaration,
+    TrackStatement, Transform, TuningDeclaration,
 };
 use mcore_domain::Rational;
 use std::collections::HashMap;
@@ -1727,12 +1729,186 @@ impl Parser<'_> {
             "rest" => self.parse_rest(name.span),
             "seq" => self.parse_sequence(name.span, false),
             "par" => self.parse_sequence(name.span, true),
+            "euclidean" | "walk" | "choose" | "markov"
+                if self.at(SyntaxTokenKind::LeftParenthesis)
+                    && !self.patterns.contains_key(&name.text) =>
+            {
+                self.parse_generator(name)
+            }
             "for" if self.at(SyntaxTokenKind::Identifier) => {
                 self.parse_loop_after_keyword(name.span)
             }
             _ if self.at(SyntaxTokenKind::LeftParenthesis) => self.parse_pattern_call(name),
             _ => Some(Expression::Reference(name)),
         }
+    }
+
+    fn generator_integer(&mut self) -> Option<i64> {
+        let value = self.parse_signed_integer()?.0;
+        self.expect(
+            SyntaxTokenKind::Comma,
+            "expected ',' between generator arguments",
+        )?;
+        Some(value)
+    }
+
+    fn generator_count(&mut self, count: i64, span: TextSpan) -> Option<u32> {
+        if !(1..=i64::from(MAX_REPEAT_COUNT)).contains(&count) {
+            self.error(span, "MCL224", "generator count must be in 1..=10000");
+            return None;
+        }
+        let count = count as u32;
+        let Some(total) = self.generated_steps.checked_add(count as usize) else {
+            self.error(span, "MCL224", "generated expansion work limit exceeded");
+            return None;
+        };
+        if total > MAX_GENERATED_STEPS {
+            self.error(span, "MCL224", "generated expansion work limit exceeded");
+            return None;
+        }
+        self.generated_steps = total;
+        Some(count)
+    }
+
+    fn parse_generator(&mut self, name: Name) -> Option<Expression> {
+        self.expect(
+            SyntaxTokenKind::LeftParenthesis,
+            "expected '(' after generator",
+        )?;
+        let generator = match name.text.as_str() {
+            "euclidean" => {
+                let hits = self.generator_integer()?;
+                let steps = self.generator_integer()?;
+                let degree = self.generator_integer()?;
+                let duration = self.parse_as(Dimension::BEATS, 1, true)?;
+                let rotation = if self.at(SyntaxTokenKind::Comma) {
+                    self.bump();
+                    self.parse_signed_integer()?.0
+                } else {
+                    0
+                };
+                let steps = self.generator_count(steps, name.span)?;
+                if !(0..=i64::from(steps)).contains(&hits) {
+                    self.error(name.span, "MCL225", "euclidean hits must be in 0..=steps");
+                    return None;
+                }
+                Generator::Euclidean {
+                    hits: hits as u32,
+                    steps,
+                    degree,
+                    duration,
+                    rotation,
+                }
+            }
+            "walk" => {
+                let seed = self.generator_integer()?;
+                let count = self.generator_integer()?;
+                let count = self.generator_count(count, name.span)?;
+                let root = self.generator_integer()?;
+                let step = self.generator_integer()?;
+                let low = self.generator_integer()?;
+                let high = self.generator_integer()?;
+                let duration = self.parse_as(Dimension::BEATS, 1, true)?;
+                if step <= 0 || low > root || root > high {
+                    self.error(
+                        name.span,
+                        "MCL225",
+                        "walk needs step > 0 and low <= root <= high",
+                    );
+                    return None;
+                }
+                Generator::Walk {
+                    seed,
+                    count,
+                    root,
+                    step,
+                    low,
+                    high,
+                    duration,
+                }
+            }
+            "choose" | "markov" => {
+                let seed = self.generator_integer()?;
+                let count = self.generator_integer()?;
+                let count = self.generator_count(count, name.span)?;
+                let markov = name.text == "markov";
+                let start = if markov { self.generator_integer()? } else { 0 };
+                let mut states = Vec::new();
+                let mut rows = Vec::new();
+                loop {
+                    if states.len() >= MAX_GENERATOR_STATES {
+                        self.error(name.span, "MCL224", "too many generator states (max 16)");
+                        return None;
+                    }
+                    if markov {
+                        self.expect_keyword("state")?;
+                        self.expect(SyntaxTokenKind::LeftParenthesis, "expected '(' after state")?;
+                    }
+                    states.push(self.parse_expression()?);
+                    if markov {
+                        let mut row = Vec::new();
+                        while self.at(SyntaxTokenKind::Comma) {
+                            self.bump();
+                            let (weight, span) = self.parse_signed_integer()?;
+                            let Ok(weight) = u32::try_from(weight) else {
+                                self.error(
+                                    span,
+                                    "MCL225",
+                                    "markov weights must be nonnegative u32",
+                                );
+                                return None;
+                            };
+                            if row.len() >= MAX_GENERATOR_STATES {
+                                self.error(span, "MCL224", "too many transition weights");
+                                return None;
+                            }
+                            row.push(weight);
+                        }
+                        self.expect(
+                            SyntaxTokenKind::RightParenthesis,
+                            "expected ')' after state",
+                        )?;
+                        rows.push(row);
+                    }
+                    if !self.at(SyntaxTokenKind::Comma) {
+                        break;
+                    }
+                    self.bump();
+                }
+                if start < 0
+                    || start as u64 >= states.len() as u64
+                    || (markov
+                        && rows
+                            .iter()
+                            .any(|row| row.len() != states.len() || row.iter().all(|w| *w == 0)))
+                {
+                    self.error(
+                        name.span,
+                        "MCL225",
+                        "markov needs valid start and one positive-sum weight row per state",
+                    );
+                    return None;
+                }
+                Generator::Choice {
+                    seed,
+                    count,
+                    start: start as usize,
+                    states,
+                    weights: markov.then_some(rows),
+                }
+            }
+            _ => unreachable!(),
+        };
+        let end = self
+            .expect(
+                SyntaxTokenKind::RightParenthesis,
+                "expected ')' after generator",
+            )?
+            .span;
+        Some(Expression::Generated {
+            generator: Box::new(generator),
+            span: name.span.cover(end),
+        })
     }
 
     fn parse_note(&mut self, start: TextSpan) -> Option<Expression> {

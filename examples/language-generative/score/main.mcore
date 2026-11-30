@@ -1,0 +1,15 @@
+use std.instruments
+tuning t = edo(19, period: 2, reference: 440 Hz)
+clock c = tempo(120 bpm) * meter(4/4)
+bus master = master(gain: 1/4)
+track pulse(clock: c, tuning: t, instrument: std-glass) -> master {
+    play euclidean(5, 13, 19, 1/4 beats, 2).repeat(4).velocity(1/2)
+}
+track lead(clock: c, tuning: t, instrument: std-glass) -> master {
+    play walk(42, 16, 0, 3, -7, 19, 1/4 beats).velocity(1/3)
+    play markov(42, 24, 0,
+        state(note(0, duration: 1/4), 1, 3),
+        state(note(11, duration: 1/4), 2, 0)
+    ).velocity(1/3)
+    play choose(77, 12, note(19, duration: 1/4), rest(duration: 1/4)).velocity(1/3)
+}

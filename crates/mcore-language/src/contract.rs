@@ -1,5 +1,6 @@
 //! Compact machine-readable language discovery. Limits are shared with compilation.
 
+pub(crate) const MAX_GENERATOR_STATES: usize = 16;
 pub(crate) const MAX_PATTERN_DEPTH: usize = 64;
 pub(crate) const MAX_GENERATED_STEPS: usize = 100_000;
 pub(crate) const MAX_REPEAT_COUNT: u32 = 10_000;
@@ -7,6 +8,22 @@ pub(crate) const MAX_EVENTS_PER_TRACK: usize = 100_000;
 pub(crate) const MAX_AUTOMATION_POINTS: usize = 100_000;
 
 const ENTRIES: &[(&str, &str)] = &[
+    (
+        "euclidean",
+        r#"{"name":"euclidean","signature":"euclidean(HITS, STEPS, DEGREE, SLOT[, ROTATION])","returns":"pattern","contract":"0<=hits<=steps<=10000, steps>=1; positive beat slot; positive rotation delays hits; exact modular distribution, first hit at slot 0 when unrotated. Empty slots are rests.","example":"euclidean(5, 13, 7, 1/8 beats, 2)"}"#,
+    ),
+    (
+        "walk",
+        r#"{"name":"walk","signature":"walk(SEED, COUNT, ROOT, STEP, LOW, HIGH, SLOT)","returns":"pattern","contract":"Signed i64 seed and degrees; count 1..10000; step positive, low<=root<=high. Starts at root then seeded +/-step with clamping. Positive beat slot.","example":"walk(42, 32, 0, 3, -19, 19, 1/8 beats)"}"#,
+    ),
+    (
+        "choose",
+        r#"{"name":"choose","signature":"choose(SEED, COUNT, PATTERN, ...)","returns":"pattern","contract":"Independent uniform seeded selections with replacement, concatenated in draw order; 1..16 candidates, 1..10000 draws; all candidates validated; combined candidates and output each <=100000 events.","example":"choose(42, 8, note(0, duration: 1/4), rest(duration: 1/4))"}"#,
+    ),
+    (
+        "markov",
+        r#"{"name":"markov","signature":"markov(SEED, COUNT, START, state(PATTERN, W0, ...), ...)","returns":"pattern","contract":"1..16 states; start is zero-based; emits initial state then weighted transitions; one nonnegative u32 weight per state per row, positive row sum; count 1..10000. All states validated, combined states and output each <=100000 events.","example":"markov(42, 8, 0, state(note(0, duration: 1/4), 1, 3), state(note(7, duration: 1/4), 2, 0))"}"#,
+    ),
     (
         "analyze",
         r#"{"name":"analyze","signature":"mcore analyze PROJECT [--json] [--assert] [--range As..Bs] [--tail-frames N]","returns":"native audio metrics JSON","contract":"Pre-quantization output; max rendered prefix 600s; peak/rms linear, duration_s, dc_offset, silence_fraction, stereo_correlation, spectral_centroid_hz (Hann FFT power weighted), low_fraction/mid_fraction/high_fraction, overload_samples, nonfinite_samples, started_notes, stolen_voices, feedback_clamps, plugin_failed_nodes. Engine counters cover rendered prefix; audio metrics selected range. Undefined metrics null.","example":"mcore analyze examples/language-motion --range 2s..6s --assert"}"#,

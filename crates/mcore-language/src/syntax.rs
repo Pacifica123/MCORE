@@ -199,6 +199,10 @@ pub enum Expression {
         items: Vec<Expression>,
         span: TextSpan,
     },
+    Generated {
+        generator: Box<Generator>,
+        span: TextSpan,
+    },
     Reference(Name),
     Transformed {
         source: Box<Expression>,
@@ -217,11 +221,40 @@ impl Expression {
             | Self::Rest { span, .. }
             | Self::Sequence { span, .. }
             | Self::Parallel { span, .. }
+            | Self::Generated { span, .. }
             | Self::Transformed { span, .. }
             | Self::Invalid { span } => *span,
             Self::Reference(name) => name.span,
         }
     }
+}
+
+/// Finite, deterministic generative pattern descriptions.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Generator {
+    Euclidean {
+        hits: u32,
+        steps: u32,
+        degree: i64,
+        duration: RationalLiteral,
+        rotation: i64,
+    },
+    Walk {
+        seed: i64,
+        count: u32,
+        root: i64,
+        step: i64,
+        low: i64,
+        high: i64,
+        duration: RationalLiteral,
+    },
+    Choice {
+        seed: i64,
+        count: u32,
+        start: usize,
+        states: Vec<Expression>,
+        weights: Option<Vec<Vec<u32>>>,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

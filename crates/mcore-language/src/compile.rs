@@ -1,8 +1,8 @@
 use crate::{
     ArrangementDeclaration, ArrangementTransitionKindSyntax, AutomationDeclaration, BusKindSyntax,
-    ClockDeclaration, ClockDefinition, Declaration, Diagnostic, Expression, InstrumentKindSyntax,
-    ParameterKindSyntax, RationalLiteral, SendDeclaration, SyntaxTree, TextSpan, TrackDeclaration,
-    TrackStatement, Transform,
+    ClockDeclaration, ClockDefinition, Declaration, Diagnostic, Expression, Generator,
+    InstrumentKindSyntax, ParameterKindSyntax, RationalLiteral, SendDeclaration, SyntaxTree,
+    TextSpan, TrackDeclaration, TrackStatement, Transform,
 };
 use mcore_domain::{
     ArrangementGraph, ArrangementId, ArrangementSection, ArrangementTransition,
@@ -1337,6 +1337,9 @@ impl Compiler<'_> {
                 }
                 Some(result)
             }
+            Expression::Generated { generator, span } => {
+                self.evaluate_generator(generator, *span, bindings)
+            }
             Expression::Reference(name) => match bindings.get(&name.text) {
                 Some(pattern) => Some(pattern.clone()),
                 None => {
@@ -1417,6 +1420,162 @@ impl Compiler<'_> {
             }
             Expression::Invalid { .. } => None,
         }
+    }
+
+    fn evaluate_generator(
+        &mut self,
+        generator: &Generator,
+        span: TextSpan,
+        bindings: &HashMap<String, Pattern>,
+    ) -> Option<Pattern> {
+        let mut result = Pattern {
+            events: Vec::new(),
+            duration: Rational::ZERO,
+        };
+        match generator {
+            Generator::Euclidean {
+                hits,
+                steps,
+                degree,
+                duration,
+                rotation,
+            } => {
+                let duration = self.generator_slot(*duration)?;
+                let rotation = rotation.rem_euclid(i64::from(*steps)) as u32;
+                for i in 0..*steps {
+                    let slot = (i + *steps - rotation) % *steps;
+                    if (slot * *hits) % *steps < *hits {
+                        result.events.push(Self::generated_note(
+                            result.duration,
+                            duration,
+                            *degree,
+                            span,
+                        ));
+                    }
+                    result.duration = self.checked_add(result.duration, duration, span)?;
+                }
+            }
+            Generator::Walk {
+                seed,
+                count,
+                root,
+                step,
+                low,
+                high,
+                duration,
+            } => {
+                let duration = self.generator_slot(*duration)?;
+                let mut rng = GeneratorRng(*seed as u64);
+                let mut degree = *root;
+                for _ in 0..*count {
+                    result.events.push(Self::generated_note(
+                        result.duration,
+                        duration,
+                        degree,
+                        span,
+                    ));
+                    result.duration = self.checked_add(result.duration, duration, span)?;
+                    let delta = if rng.below(2) == 0 {
+                        -i128::from(*step)
+                    } else {
+                        i128::from(*step)
+                    };
+                    degree = (i128::from(degree) + delta).clamp(i128::from(*low), i128::from(*high))
+                        as i64;
+                }
+            }
+            Generator::Choice {
+                seed,
+                count,
+                start,
+                states,
+                weights,
+            } => {
+                let mut candidates = Vec::with_capacity(states.len());
+                let mut total = 0usize;
+                for state in states {
+                    let part = self.evaluate(state, bindings)?;
+                    total = total.saturating_add(part.events.len());
+                    if total > MAX_EVENTS_PER_TRACK {
+                        self.error(span, "MCL207", "generator candidates exceed event limit");
+                        return None;
+                    }
+                    candidates.push(part);
+                }
+                let mut rng = GeneratorRng(*seed as u64);
+                let mut state = *start;
+                for _ in 0..*count {
+                    if weights.is_none() {
+                        state = rng.below(candidates.len() as u64) as usize;
+                    }
+                    let part = &candidates[state];
+                    self.append_pattern(&mut result, part, span)?;
+                    if let Some(rows) = weights {
+                        let row = &rows[state];
+                        let mut draw = rng.below(row.iter().map(|w| u64::from(*w)).sum());
+                        for (next, weight) in row.iter().enumerate() {
+                            if draw < u64::from(*weight) {
+                                state = next;
+                                break;
+                            }
+                            draw -= u64::from(*weight);
+                        }
+                    }
+                }
+            }
+        }
+        Some(result)
+    }
+
+    fn generator_slot(&mut self, literal: RationalLiteral) -> Option<Rational> {
+        let duration = self.rational(literal)?;
+        if !duration.is_positive() {
+            self.error(literal.span, "MCL208", "generator slot must be positive");
+            return None;
+        }
+        Some(duration)
+    }
+
+    fn generated_note(
+        offset: Rational,
+        duration: Rational,
+        degree: i64,
+        span: TextSpan,
+    ) -> PatternEvent {
+        PatternEvent {
+            offset,
+            duration,
+            degree,
+            velocity: Rational::ONE,
+            pan: Rational::ZERO,
+            performance: mcore_domain::PerformanceGesture::DEFAULT,
+            span,
+        }
+    }
+
+    fn append_pattern(
+        &mut self,
+        result: &mut Pattern,
+        part: &Pattern,
+        span: TextSpan,
+    ) -> Option<()> {
+        if result.events.len().saturating_add(part.events.len()) > MAX_EVENTS_PER_TRACK {
+            self.error(
+                span,
+                "MCL207",
+                "sequence expands past the v0 safety limit of 100000 note events",
+            );
+            return None;
+        }
+        for event in &part.events {
+            let offset = self.checked_add(result.duration, event.offset, event.span)?;
+            result.events.push(PatternEvent {
+                offset,
+                ..event.clone()
+            });
+        }
+        result.duration = self.checked_add(result.duration, part.duration, span)?;
+        Some(())
     }
 
     fn repeat_pattern(&mut self, pattern: Pattern, count: u32, span: TextSpan) -> Option<Pattern> {
@@ -1535,6 +1694,27 @@ impl Compiler<'_> {
             code,
             message,
         ));
+    }
+}
+
+/// SplitMix64 with a fixed, platform-independent integer stream. Rejection avoids modulo bias.
+struct GeneratorRng(u64);
+impl GeneratorRng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, bound: u64) -> u64 {
+        let threshold = bound.wrapping_neg() % bound;
+        loop {
+            let value = self.next();
+            if value >= threshold {
+                return value % bound;
+            }
+        }
     }
 }
 
