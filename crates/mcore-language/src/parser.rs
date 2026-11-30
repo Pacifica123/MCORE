@@ -36,6 +36,7 @@ pub fn parse(path: impl Into<String>, source: impl Into<String>) -> ParseOutput 
             tokens: &tokens,
             cursor: 0,
             constants: HashMap::new(),
+            curves: HashMap::new(),
             scalar_depth: 0,
             patterns: HashMap::new(),
             active_patterns: Vec::new(),
@@ -68,6 +69,7 @@ struct Parser<'a> {
     tokens: &'a [SyntaxToken],
     cursor: usize,
     constants: HashMap<String, Quantity>,
+    curves: HashMap<String, (Dimension, mcore_domain::ControlCurve)>,
     scalar_depth: usize,
     patterns: HashMap<String, PatternDefinition>,
     active_patterns: Vec<String>,
@@ -84,6 +86,9 @@ impl Parser<'_> {
             let before = self.cursor;
             let declaration = if self.at_keyword("const") {
                 self.parse_constant();
+                None
+            } else if self.at_keyword("curve") {
+                self.parse_curve_definition();
                 None
             } else if self.at_keyword("pattern") {
                 self.parse_pattern_definition();
@@ -123,6 +128,94 @@ impl Parser<'_> {
             }
         }
         declarations
+    }
+
+    fn parse_curve_definition(&mut self) -> Option<()> {
+        self.expect_keyword("curve")?;
+        let name = self.expect_name("expected curve name")?;
+        self.expect(SyntaxTokenKind::Equals, "expected '=' after curve name")?;
+        self.expect_keyword("linear")?;
+        self.expect(
+            SyntaxTokenKind::LeftParenthesis,
+            "expected '(' after linear",
+        )?;
+        let mut points = Vec::new();
+        let mut dimension = None;
+        loop {
+            let (pos, span) = self.parse_quantity()?;
+            self.expect(
+                SyntaxTokenKind::Comma,
+                "expected ',' between position and value",
+            )?;
+            let (value, _) = self.parse_quantity()?;
+            if pos.dimension != Dimension::SCALAR
+                || dimension.is_some_and(|d| d != value.dimension)
+                || points.len() >= mcore_domain::MAX_CONTROL_POINTS
+            {
+                self.error(
+                    span,
+                    "MCL226",
+                    "curve needs 2..8 dimensionless positions and consistent value dimensions",
+                );
+                return None;
+            }
+            dimension = Some(value.dimension);
+            points.push((pos.value, value.value));
+            if !self.at(SyntaxTokenKind::Comma) {
+                break;
+            }
+            self.bump();
+        }
+        self.expect(
+            SyntaxTokenKind::RightParenthesis,
+            "expected ')' after curve",
+        )?;
+        let Some(curve) = mcore_domain::ControlCurve::linear(&points) else {
+            self.error(
+                name.span,
+                "MCL226",
+                "curve positions must strictly increase from 0 to 1",
+            );
+            return None;
+        };
+        if self.curves.len() >= 256 || self.curves.contains_key(&name.text) {
+            self.error(
+                name.span,
+                "MCL226",
+                "duplicate curve or more than 256 definitions",
+            );
+            return None;
+        }
+        self.curves.insert(name.text, (dimension?, curve));
+        Some(())
+    }
+
+    fn parse_control(&mut self, dimension: Dimension) -> Option<mcore_domain::ControlCurve> {
+        if self.at_keyword("curve") {
+            self.bump();
+            self.expect(SyntaxTokenKind::LeftParenthesis, "expected '(' after curve")?;
+            let name = self.expect_name("expected curve name")?;
+            self.expect(
+                SyntaxTokenKind::RightParenthesis,
+                "expected ')' after curve name",
+            )?;
+            if let Some((d, curve)) = self.curves.get(&name.text).copied() {
+                if d == dimension || d == Dimension::SCALAR {
+                    return Some(curve);
+                }
+            }
+            self.error(
+                name.span,
+                "MCL226",
+                "unknown curve or incompatible dimension",
+            );
+            None
+        } else {
+            let value = self.parse_as(dimension, 1, true)?;
+            Some(mcore_domain::ControlCurve::constant(
+                Rational::new(value.numerator, value.denominator).ok()?,
+            ))
+        }
     }
 
     fn parse_audio_asset(&mut self) -> Option<AudioAssetDeclaration> {
@@ -791,6 +884,44 @@ impl Parser<'_> {
 
         let mut points = Vec::new();
         while !self.at(SyntaxTokenKind::RightBrace) && !self.at(SyntaxTokenKind::EndOfFile) {
+            if self.at_keyword("use_curve") {
+                let start = self.bump().span;
+                self.expect(
+                    SyntaxTokenKind::LeftParenthesis,
+                    "expected '(' after use_curve",
+                )?;
+                let curve = self.parse_control(Dimension::SCALAR)?;
+                self.expect(SyntaxTokenKind::Comma, "expected duration in beats")?;
+                let duration = self.parse_as(Dimension::BEATS, 1, true)?;
+                self.expect(
+                    SyntaxTokenKind::RightParenthesis,
+                    "expected ')' after use_curve",
+                )?;
+                let duration = Rational::new(duration.numerator, duration.denominator).ok()?;
+                if !duration.is_positive()
+                    || !points.is_empty()
+                    || !self.at(SyntaxTokenKind::RightBrace)
+                {
+                    self.error(
+                        start,
+                        "MCL226",
+                        "use_curve must be sole automation body and duration must be positive",
+                    );
+                    return None;
+                }
+                for (pos, value) in curve.points() {
+                    let Ok(position) = pos.checked_mul(duration) else {
+                        self.error(start, "MCL222", "curve position overflow");
+                        return None;
+                    };
+                    points.push(AutomationPointSyntax {
+                        position: Self::literal(position, start),
+                        value: Self::literal(*value, start),
+                        span: start,
+                    });
+                }
+                break;
+            }
             if !self.at_keyword("point") {
                 self.error_current("MCL100", "expected point(POSITION, VALUE)");
                 self.recover_until(&[SyntaxTokenKind::RightBrace]);
@@ -1500,6 +1631,44 @@ impl Parser<'_> {
                     self.error(field.span, "MCL102", "duplicate gesture lane");
                 }
                 let (_, min, max) = mcore_domain::GESTURE_LANES[index];
+                if self.at_keyword("curve") {
+                    let curve = self.parse_control(Dimension::SCALAR)?;
+                    let mut lane = mcore_domain::GestureLane::default();
+                    for (pos, val) in curve.points() {
+                        let Ok(pos) = pos.checked_mul(Rational::from_integer(1000)) else {
+                            self.error(field.span, "MCL226", "gesture position overflow");
+                            return None;
+                        };
+                        if pos.denominator() != 1
+                            || val.denominator() != 1
+                            || !(i64::from(min)..=i64::from(max)).contains(&val.numerator())
+                        {
+                            self.error(
+                                field.span,
+                                "MCL226",
+                                "gesture curve needs integer values and positions on 1/1000 grid",
+                            );
+                            return None;
+                        }
+                        lane.points[usize::from(lane.len)] = mcore_domain::GesturePoint {
+                            position: pos.numerator() as u16,
+                            value: val.numerator() as i16,
+                        };
+                        lane.len += 1;
+                    }
+                    if !lane.valid(min, max) {
+                        self.error(field.span, "MCL226", "invalid gesture curve");
+                        return None;
+                    }
+                    gesture.lanes[index] = lane;
+                    if self.at(SyntaxTokenKind::Comma) {
+                        self.bump();
+                    } else if !self.at(SyntaxTokenKind::RightParenthesis) {
+                        self.error_current("MCL100", "expected ',' between note fields");
+                        return None;
+                    }
+                    continue;
+                }
                 self.expect(
                     SyntaxTokenKind::LeftParenthesis,
                     "expected curve (position,value,...)",
@@ -2363,6 +2532,7 @@ impl Parser<'_> {
     fn recover_top_level(&mut self) {
         while !self.at(SyntaxTokenKind::EndOfFile) {
             if self.at_keyword("const")
+                || self.at_keyword("curve")
                 || self.at_keyword("pattern")
                 || self.at_keyword("audio")
                 || self.at_keyword("tuning")

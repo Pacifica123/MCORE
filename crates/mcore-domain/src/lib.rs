@@ -6,7 +6,9 @@
 
 #![forbid(unsafe_code)]
 
+mod control;
 mod document;
+pub use control::{ControlCurve, MAX_CONTROL_POINTS};
 mod id;
 mod pitch;
 mod time;

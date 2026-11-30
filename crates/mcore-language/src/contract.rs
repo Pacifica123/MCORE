@@ -8,6 +8,14 @@ pub(crate) const MAX_AUTOMATION_POINTS: usize = 100_000;
 
 const ENTRIES: &[(&str, &str)] = &[
     (
+        "curve",
+        r#"{"name":"curve","signature":"curve NAME = linear(POS, VALUE, POS, VALUE, ...)","returns":"control curve","contract":"2..8 exact normalized positions strictly increasing 0..1; consistent value dimension. Global, declaration before use. Reference via curve(NAME).","example":"curve sweep = linear(0, 7 Hz, 1, 1760 Hz)"}"#,
+    ),
+    (
+        "use_curve",
+        r#"{"name":"use_curve","signature":"automation ... { use_curve(curve(NAME), DURATION) }","returns":"automation points","contract":"Only body item; scalar values -1..1; duration positive beats. Named scalar curves also usable in existing note gesture fields (integer values, position grid 1/1000).","example":"use_curve(curve(fade), 8 beats)"}"#,
+    ),
+    (
         "par",
         r#"{"name":"par","signature":"par(PATTERN, ...)","returns":"pattern","contract":"Simultaneous start; duration=max child durations; bounded event expansion.","example":"par(note(0, duration: 1), note(7, duration: 2))"}"#,
     ),
