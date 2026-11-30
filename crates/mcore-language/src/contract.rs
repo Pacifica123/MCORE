@@ -94,7 +94,7 @@ const ENTRIES: &[(&str, &str)] = &[
     ),
     (
         "for",
-        r#"{"name":"for","signature":"for INDEX in FIRST..LAST { play PATTERN ... }","returns":"sequential pattern","contract":"Half-open integer range; 1..10000 iterations; no shadowing; nested for allowed; finite expansion.","example":"for i in 0..1000 { play cell(i % 19, 1/64 beats) }"}"#,
+        r#"{"name":"for","signature":"for INDEX in FIRST..LAST { play PATTERN ... }","returns":"sequential pattern","contract":"Half-open integer range; 1..10000 iterations; no shadowing; nested for allowed; finite expansion. Invariant or identical consecutive iterations share resolved bodies; logical work and event limits unchanged.","example":"for i in 0..1000 { play cell(i % 19, 1/64 beats) }"}"#,
     ),
     (
         "const",

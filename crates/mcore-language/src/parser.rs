@@ -8,7 +8,7 @@ use crate::{
     ArrangementTransitionSyntax, AudioAssetDeclaration, AutomationDeclaration,
     AutomationPointSyntax, BusDeclaration, BusKindSyntax, ClockDeclaration, ClockDefinition,
     Declaration, Diagnostic, Expression, Generator, InstrumentDeclaration, InstrumentKindSyntax,
-    Name, ParameterKindSyntax, ParameterTargetSyntax, RationalLiteral, SendDeclaration,
+    LoopRun, Name, ParameterKindSyntax, ParameterTargetSyntax, RationalLiteral, SendDeclaration,
     StringLiteral, SyntaxToken, SyntaxTokenKind, SyntaxTree, TextSpan, TrackDeclaration,
     TrackStatement, Transform, TuningDeclaration,
 };
@@ -2405,9 +2405,20 @@ impl Parser<'_> {
             );
             return None;
         }
-        let mut items = Vec::new();
+        // The loop index is a scalar, visible only through an identifier token in the
+        // body. Pattern calls replace the scalar environment with their definition's
+        // captured environment plus explicit arguments, so they cannot implicitly
+        // read this index. Be conservative: even an unrelated matching identifier
+        // disables the fast path.
+        let invariant = !self.tokens[body_start..body_end]
+            .iter()
+            .any(|token| token.kind == SyntaxTokenKind::Identifier && token.text == variable.text);
+        let iterations = (last - first) as u32; // range validated above
+        let parsed_last = if invariant { first + 1 } else { last };
+        let before_steps = self.generated_steps;
+        let mut runs: Vec<LoopRun> = Vec::new();
         let result = (|| {
-            for index in first..last {
+            for index in first..parsed_last {
                 self.cursor = body_start;
                 if !self.charge_expansion() {
                     return None;
@@ -2416,7 +2427,7 @@ impl Parser<'_> {
                     variable.text.clone(),
                     Quantity::scalar(Rational::from_integer(index)),
                 );
-                let count_before = items.len();
+                let mut items = Vec::new();
                 while self.significant_index() < body_end {
                     if !self.charge_expansion() {
                         return None;
@@ -2431,7 +2442,7 @@ impl Parser<'_> {
                         return None;
                     }
                 }
-                if self.significant_index() != body_end || items.len() == count_before {
+                if self.significant_index() != body_end || items.is_empty() {
                     self.error(
                         span,
                         "MCL225",
@@ -2439,13 +2450,32 @@ impl Parser<'_> {
                     );
                     return None;
                 }
+                // Include spans and all resolved values in equality. Never merge
+                // merely because two source fragments sound similar.
+                if let Some(run) = runs.last_mut().filter(|run| run.items == items) {
+                    run.count += 1;
+                } else {
+                    runs.push(LoopRun { items, count: 1 });
+                }
+            }
+            if invariant {
+                let per_iteration = self.generated_steps - before_steps;
+                let total = per_iteration
+                    .checked_mul(iterations as usize)
+                    .and_then(|work| before_steps.checked_add(work));
+                if !total.is_some_and(|work| work <= MAX_GENERATED_STEPS) {
+                    self.error(span, "MCL224", "generated expansion work limit exceeded");
+                    return None;
+                }
+                self.generated_steps = total.expect("validated work");
+                runs[0].count = iterations;
             }
             Some(())
         })();
         self.cursor = return_cursor;
         self.constants.remove(&variable.text);
         result?;
-        Some(Expression::Sequence { items, span })
+        Some(Expression::Loop { runs, span })
     }
 
     fn parse_constant(&mut self) -> Option<()> {

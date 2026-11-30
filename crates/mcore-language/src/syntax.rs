@@ -199,6 +199,10 @@ pub enum Expression {
         items: Vec<Expression>,
         span: TextSpan,
     },
+    Loop {
+        runs: Vec<LoopRun>,
+        span: TextSpan,
+    },
     Generated {
         generator: Box<Generator>,
         span: TextSpan,
@@ -221,12 +225,20 @@ impl Expression {
             | Self::Rest { span, .. }
             | Self::Sequence { span, .. }
             | Self::Parallel { span, .. }
+            | Self::Loop { span, .. }
             | Self::Generated { span, .. }
             | Self::Transformed { span, .. }
             | Self::Invalid { span } => *span,
             Self::Reference(name) => name.span,
         }
     }
+}
+
+/// Consecutive iterations of a loop with identical resolved expressions.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LoopRun {
+    pub items: Vec<Expression>,
+    pub count: u32,
 }
 
 /// Finite, deterministic generative pattern descriptions.

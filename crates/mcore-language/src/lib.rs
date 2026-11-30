@@ -22,7 +22,7 @@ pub use syntax::{
     ArrangementDeclaration, ArrangementSectionSyntax, ArrangementTransitionKindSyntax,
     ArrangementTransitionSyntax, AudioAssetDeclaration, AutomationDeclaration,
     AutomationPointSyntax, BusDeclaration, BusKindSyntax, ClockDeclaration, ClockDefinition,
-    Declaration, Expression, Generator, InstrumentDeclaration, InstrumentKindSyntax, Name,
+    Declaration, Expression, Generator, InstrumentDeclaration, InstrumentKindSyntax, LoopRun, Name,
     ParameterKindSyntax, ParameterTargetSyntax, RationalLiteral, SendDeclaration, StringLiteral,
     SyntaxToken, SyntaxTokenKind, SyntaxTree, TrackDeclaration, TrackStatement, Transform,
     TuningDeclaration,

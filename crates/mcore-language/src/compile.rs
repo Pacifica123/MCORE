@@ -1337,6 +1337,31 @@ impl Compiler<'_> {
                 }
                 Some(result)
             }
+            Expression::Loop { runs, span } => {
+                let mut result = Pattern {
+                    events: Vec::new(),
+                    duration: Rational::ZERO,
+                };
+                for run in runs {
+                    // Evaluate each distinct run body once. Append statements in
+                    // the original flattened order, not a grouped time sum:
+                    // exact intermediate arithmetic and event IDs must agree.
+                    let mut parts = Vec::new();
+                    for item in &run.items {
+                        let part = self.evaluate(item, bindings)?;
+                        self.append_pattern(&mut result, &part, *span)?;
+                        if run.count > 1 {
+                            parts.push(part);
+                        }
+                    }
+                    for _ in 1..run.count {
+                        for part in &parts {
+                            self.append_pattern(&mut result, part, *span)?;
+                        }
+                    }
+                }
+                Some(result)
+            }
             Expression::Generated { generator, span } => {
                 self.evaluate_generator(generator, *span, bindings)
             }
@@ -1599,24 +1624,21 @@ impl Compiler<'_> {
             return None;
         }
 
-        let mut events = Vec::with_capacity(event_count.expect("count checked"));
-        for repetition in 0..count {
+        // Reuse the first iteration's event allocation. Preserve order and
+        // checked offset arithmetic for subsequent iterations.
+        let mut events = pattern.events;
+        let original_len = events.len();
+        events.reserve_exact(event_count.expect("count checked") - original_len);
+        for repetition in 1..count {
             let base = self.checked_mul(
                 pattern.duration,
                 Rational::from_integer(i64::from(repetition)),
                 span,
             )?;
-            for event in &pattern.events {
+            for index in 0..original_len {
+                let event = events[index].clone();
                 let offset = self.checked_add(base, event.offset, event.span)?;
-                events.push(PatternEvent {
-                    offset,
-                    duration: event.duration,
-                    degree: event.degree,
-                    velocity: event.velocity,
-                    pan: event.pan,
-                    performance: event.performance,
-                    span: event.span,
-                });
+                events.push(PatternEvent { offset, ..event });
             }
         }
         let duration = self.checked_mul(
