@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+mod graph;
 mod headless;
 mod physics_runtime;
 mod pulse;

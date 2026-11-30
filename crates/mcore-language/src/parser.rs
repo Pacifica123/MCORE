@@ -562,6 +562,117 @@ impl Parser<'_> {
         result
     }
 
+    fn dsp_input(&mut self) -> Option<u8> {
+        let (value, span) = self.parse_signed_integer()?;
+        if let Ok(index) = u8::try_from(value) {
+            Some(index)
+        } else {
+            self.error(span, "MCL228", "DSP input must be a nonnegative node index");
+            None
+        }
+    }
+
+    fn parse_dsp_graph(&mut self) -> Option<mcore_domain::GraphSpec> {
+        use mcore_domain::DspNode;
+        let start = self.current().span;
+        let mut nodes = Vec::new();
+        loop {
+            let name = self.expect_name("expected DSP node name")?;
+            self.expect(
+                SyntaxTokenKind::LeftParenthesis,
+                "expected '(' after DSP node",
+            )?;
+            let node = match name.text.as_str() {
+                "pitch" => DspNode::Pitch,
+                "noise" => DspNode::Noise,
+                "sine" => DspNode::Sine(self.parse_control(Dimension::HZ)?),
+                "pulse" | "heterodyne" => {
+                    DspNode::Pulse(self.parse_pulse_spec(name.text == "heterodyne")?)
+                }
+                "mix" | "multiply" => {
+                    let a = self.dsp_input()?;
+                    self.expect(SyntaxTokenKind::Comma, "expected second input")?;
+                    let b = self.dsp_input()?;
+                    if name.text == "mix" {
+                        DspNode::Mix { a, b }
+                    } else {
+                        DspNode::Multiply { a, b }
+                    }
+                }
+                "gain" | "lowpass" | "highpass" | "resonator" | "saturate" => {
+                    let input = self.dsp_input()?;
+                    self.expect(SyntaxTokenKind::Comma, "expected DSP parameter")?;
+                    let control =
+                        self.parse_control(if matches!(name.text.as_str(), "gain" | "saturate") {
+                            Dimension::SCALAR
+                        } else {
+                            Dimension::HZ
+                        })?;
+                    match name.text.as_str() {
+                        "gain" => DspNode::Gain {
+                            input,
+                            amount: control,
+                        },
+                        "lowpass" => DspNode::Lowpass {
+                            input,
+                            cutoff: control,
+                        },
+                        "highpass" => DspNode::Highpass {
+                            input,
+                            cutoff: control,
+                        },
+                        "saturate" => DspNode::Saturate {
+                            input,
+                            drive: control,
+                        },
+                        _ => {
+                            self.expect(SyntaxTokenKind::Comma, "expected decay in ms")?;
+                            let (decay, span) = self.parse_integer_as(Dimension::TIME, 1000)?;
+                            let Ok(decay_ms) = u32::try_from(decay) else {
+                                self.error(span, "MCL228", "invalid resonator decay");
+                                return None;
+                            };
+                            DspNode::Resonator {
+                                input,
+                                frequency: control,
+                                decay_ms,
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    self.error(
+                        name.span,
+                        "MCL228",
+                        "unknown DSP node; use mcore describe builtin.graph",
+                    );
+                    return None;
+                }
+            };
+            self.expect(
+                SyntaxTokenKind::RightParenthesis,
+                "expected ')' after DSP node",
+            )?;
+            nodes.push(node);
+            if nodes.len() > mcore_domain::MAX_DSP_NODES {
+                self.error(start, "MCL228", "graph exceeds 8 nodes");
+                return None;
+            }
+            if !self.at(SyntaxTokenKind::Comma) {
+                break;
+            }
+            self.bump();
+            if self.at(SyntaxTokenKind::RightParenthesis) {
+                break;
+            }
+        }
+        let graph = mcore_domain::GraphSpec::new(&nodes);
+        if graph.is_none() {
+            self.error(start,"MCL228","invalid graph: inputs must reference earlier zero-based nodes; check parameter ranges in describe builtin.graph");
+        }
+        graph
+    }
+
     fn parse_instrument(&mut self) -> Option<InstrumentDeclaration> {
         let start = self.expect_keyword("instrument")?.span;
         let name = self.expect_name("expected instrument name")?;
@@ -577,6 +688,7 @@ impl Parser<'_> {
             "expected '(' after builtin instrument kind",
         )?;
         let kind = match kind_name.text.as_str() {
+            "graph" => InstrumentKindSyntax::Graph(self.parse_dsp_graph()?),
             "pulse" | "heterodyne" => {
                 InstrumentKindSyntax::Pulse(self.parse_pulse_spec(kind_name.text == "heterodyne")?)
             }
@@ -618,7 +730,7 @@ impl Parser<'_> {
                     kind_name.span,
                     "MCL103",
                     format!(
-                        "unknown builtin instrument {unknown:?}; expected sine, synth, physics, guitar, sampler, pulse or heterodyne"
+                        "unknown builtin instrument {unknown:?}; expected sine, synth, physics, guitar, sampler, pulse, heterodyne or graph"
                     ),
                 );
                 InstrumentKindSyntax::BuiltinSine

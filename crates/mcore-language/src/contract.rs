@@ -8,6 +8,10 @@ pub(crate) const MAX_AUTOMATION_POINTS: usize = 100_000;
 
 const ENTRIES: &[(&str, &str)] = &[
     (
+        "builtin.graph",
+        r#"{"name":"builtin.graph","signature":"builtin.graph(NODE, ...)","returns":"instrument","contract":"1..8 mono nodes; inputs are zero-based earlier node indices; last node is output; no feedback. CTRL is scalar or curve(NAME). pitch() follows note pitch; sine(RATE) absolute 0.01..20000 Hz; pulse/heterodyne signatures as builtins; noise() seeded; gain(I,CTRL) 0..1; mix(A,B) averages; multiply(A,B); lowpass(I,CTRL)/highpass(I,CTRL) cutoff 1..20000 Hz; resonator(I,CTRL,DECAY_MS) frequency 1..20000 Hz, decay 1..5000 ms; saturate(I,CTRL) drive 0..8. Nonlinear nodes may alias; stateful filter history resets on seek.","example":"instrument g = builtin.graph(pulse(440 Hz, 1/8, 1, 16), resonator(0, 1320 Hz, 300 ms), mix(0, 1), gain(2, 1/2))"}"#,
+    ),
+    (
         "builtin.pulse",
         r#"{"name":"builtin.pulse","signature":"builtin.pulse(RATE, DUTY, AMPLITUDE, HARMONICS)","returns":"instrument","contract":"Absolute rate 0.01..20000 Hz (scalar or curve); duty (0,1), amplitude 0..1 (scalar or curve), harmonics 1..32. AC-only band-limited periodic voice; one note gates it; pitch degree does not change rate.","example":"instrument p = builtin.pulse(curve(sweep), 1/10, 1/2, 16)"}"#,
     ),
@@ -77,7 +81,7 @@ const ENTRIES: &[(&str, &str)] = &[
     ),
     (
         "instrument",
-        r#"{"name":"instrument","signature":"instrument NAME = builtin.KIND(...)","returns":"declaration","contract":"Kinds: sine, synth, physics, guitar, sampler, pulse, heterodyne.","example":"instrument i = builtin.sine()"}"#,
+        r#"{"name":"instrument","signature":"instrument NAME = builtin.KIND(...)","returns":"declaration","contract":"Kinds: sine, synth, physics, guitar, sampler, pulse, heterodyne, graph.","example":"instrument i = builtin.sine()"}"#,
     ),
     (
         "builtin.sine",

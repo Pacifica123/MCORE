@@ -1,3 +1,4 @@
+use crate::graph::GraphVoice;
 use crate::pulse::PulseVoice;
 use mcore_capture::CaptureProcessor;
 use mcore_domain::{Articulation, InstrumentKind};
@@ -38,6 +39,7 @@ struct Voice {
 
 #[derive(Clone, Copy, Debug)]
 enum VoiceSource {
+    Graph(GraphVoice),
     Pulse(PulseVoice),
     Sine,
     Synth(ModalVoice),
@@ -776,6 +778,13 @@ impl SineEngine {
                     voice.gain_ramp -= 1;
                 }
                 let input = match &mut voice.source {
+                    VoiceSource::Graph(graph) => {
+                        let sample = graph.next();
+                        StereoFrame {
+                            left: sample * voice.left_gain,
+                            right: sample * voice.right_gain,
+                        }
+                    }
                     VoiceSource::Pulse(pulse) => {
                         let sample = pulse.next();
                         StereoFrame {
@@ -1032,7 +1041,7 @@ impl SineEngine {
         // PH gates are consumed by the persistent resonator schedule, never the
         // note voice pool. trigger_ready still counts them exactly once.
         if matches!(
-            note.instrument_kind(),
+            note.instrument_kind_ref(),
             InstrumentKind::BuiltinPhysics | InstrumentKind::BuiltinGuitar
         ) {
             return;
@@ -1056,9 +1065,17 @@ impl SineEngine {
         let phase = (elapsed_frames * note.phase_step_radians()) % TAU;
         let mut left_gain = note.left_gain();
         let mut right_gain = note.right_gain();
-        let source = match note.instrument_kind() {
+        let source = match note.instrument_kind_ref() {
+            InstrumentKind::Graph(spec) => VoiceSource::Graph(GraphVoice::new(
+                **spec,
+                f64::from(self.snapshot.sample_rate().get()),
+                note.frequency_hz(),
+                elapsed_frames,
+                (gate_frame - note.performance_gate().on_frame) as f64,
+                note_seed(note.event_id().as_str(), note.start_frame()),
+            )),
             InstrumentKind::Pulse(spec) => VoiceSource::Pulse(PulseVoice::new(
-                spec,
+                *spec,
                 f64::from(self.snapshot.sample_rate().get()),
                 elapsed_frames,
                 (gate_frame - note.performance_gate().on_frame) as f64,
@@ -1092,7 +1109,7 @@ impl SineEngine {
                     right_gain *= factor;
                 }
                 let mut synth = ModalVoice::new(
-                    t,
+                    *t,
                     note.frequency_hz(),
                     f64::from(self.snapshot.sample_rate().get()),
                     elapsed_frames,
@@ -1107,7 +1124,7 @@ impl SineEngine {
                 );
                 if t.physical_voice {
                     let action =
-                        PerformanceAction::new(t, synth, elapsed_frames, note.performance());
+                        PerformanceAction::new(*t, synth, elapsed_frames, note.performance());
                     let physical = match previous {
                         Some(VoiceSource::Physical(mut physical)) => {
                             physical.retarget(action);

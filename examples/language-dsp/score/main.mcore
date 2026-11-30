@@ -1,0 +1,18 @@
+// Branching DSP: 0 and 1 -> 2 -> 3, mix 2+3 -> 4 -> 5.
+tuning t = edo(19, period: 2, reference: 440 Hz)
+clock c = tempo(120 bpm) * meter(4/4)
+curve sweep = linear(0, 7 Hz, 1/2, 220 Hz, 1, 1760 Hz)
+curve level = linear(0, 1/5, 1/2, 1, 1, 0)
+instrument g = builtin.graph(
+    pulse(curve(sweep), 1/10, 1, 16),
+    pitch(),
+    multiply(0, 1),
+    resonator(2, 1320 Hz, 300 ms),
+    mix(2, 3),
+    gain(4, curve(level)),
+)
+bus master = master(gain: 1/2)
+track p(clock: c, tuning: t, instrument: g) -> master {
+    play note(0, duration: 8 beats, velocity: 3/4)
+    play par(note(7, duration: 4 beats), note(19, duration: 3 beats).offset(1 beat)).velocity(1/3)
+}

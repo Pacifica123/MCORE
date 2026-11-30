@@ -356,8 +356,9 @@ impl Timbre {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum InstrumentKind {
+    Graph(std::sync::Arc<crate::GraphSpec>),
     Pulse(crate::PulseSpec),
     Synth(Timbre),
     BuiltinSine,
@@ -420,8 +421,8 @@ impl Instrument {
         &self.id
     }
 
-    pub const fn kind(&self) -> InstrumentKind {
-        self.kind
+    pub fn kind(&self) -> InstrumentKind {
+        self.kind.clone()
     }
 
     pub const fn audio_asset(&self) -> Option<&AudioAssetId> {
@@ -1177,7 +1178,8 @@ impl ProjectDocument {
                     | InstrumentKind::BuiltinPhysics
                     | InstrumentKind::BuiltinGuitar
                     | InstrumentKind::Synth(_)
-                    | InstrumentKind::Pulse(_),
+                    | InstrumentKind::Pulse(_)
+                    | InstrumentKind::Graph(_),
                     None,
                 ) => {}
                 (InstrumentKind::BuiltinSampler, Some(asset))
@@ -1195,7 +1197,8 @@ impl ProjectDocument {
                     | InstrumentKind::BuiltinPhysics
                     | InstrumentKind::BuiltinGuitar
                     | InstrumentKind::Synth(_)
-                    | InstrumentKind::Pulse(_),
+                    | InstrumentKind::Pulse(_)
+                    | InstrumentKind::Graph(_),
                     Some(_),
                 )
                 | (InstrumentKind::BuiltinSampler, None) => {

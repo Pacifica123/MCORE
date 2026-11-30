@@ -124,8 +124,12 @@ impl ScheduledNote {
         self.output_bus_index
     }
 
-    pub const fn instrument_kind(&self) -> InstrumentKind {
-        self.instrument_kind
+    pub fn instrument_kind(&self) -> InstrumentKind {
+        self.instrument_kind.clone()
+    }
+
+    pub const fn instrument_kind_ref(&self) -> &InstrumentKind {
+        &self.instrument_kind
     }
 
     pub const fn sample_asset_index(&self) -> Option<usize> {
@@ -549,7 +553,8 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
             | InstrumentKind::BuiltinPhysics
             | InstrumentKind::BuiltinGuitar
             | InstrumentKind::Synth(_)
-            | InstrumentKind::Pulse(_) => None,
+            | InstrumentKind::Pulse(_)
+            | InstrumentKind::Graph(_) => None,
             InstrumentKind::BuiltinSampler => {
                 let asset_id = instrument.audio_asset().ok_or_else(|| {
                     ScheduleError::MissingInstrumentAsset(instrument.id().clone())
@@ -655,7 +660,7 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
     let mut physics_ports: Vec<(TrackId, InstrumentId, usize, u64, i64)> = Vec::new();
     for note in &scheduled {
         if !matches!(
-            note.instrument_kind,
+            &note.instrument_kind,
             InstrumentKind::BuiltinPhysics | InstrumentKind::BuiltinGuitar
         ) {
             continue;
@@ -705,7 +710,7 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
     prepare_strings(&mut scheduled, sample_rate.get())?;
     let mut bodies = Vec::<InstrumentBody>::new();
     for note in &mut scheduled {
-        if let InstrumentKind::Synth(t) = note.instrument_kind {
+        if let InstrumentKind::Synth(t) = &note.instrument_kind {
             if t.acoustic_body.enabled {
                 if t.acoustic_body.modes.iter().any(|mode| {
                     mode.signed_gain != 0
@@ -760,7 +765,7 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
 fn prepare_legato(notes: &mut [ScheduledNote]) {
     let mut tracks: HashMap<TrackId, Vec<usize>> = HashMap::new();
     for (i, note) in notes.iter().enumerate() {
-        if matches!(note.instrument_kind, InstrumentKind::Synth(t) if t.strings_mhz == [0; 4]) {
+        if matches!(&note.instrument_kind, InstrumentKind::Synth(t) if t.strings_mhz == [0; 4]) {
             tracks.entry(note.track_id.clone()).or_default().push(i);
         }
     }
@@ -777,7 +782,7 @@ fn prepare_legato(notes: &mut [ScheduledNote]) {
         }
         for (position, pair) in indices.windows(2).enumerate() {
             let (a, b) = (pair[0], pair[1]);
-            let legato = matches!(notes[b].instrument_kind, InstrumentKind::Synth(t) if t.legato)
+            let legato = matches!(&notes[b].instrument_kind, InstrumentKind::Synth(t) if t.legato)
                 || notes[b].articulation() == mcore_domain::Articulation::Legato;
             if legato
                 && notes[a].articulation() != mcore_domain::Articulation::Staccato
@@ -801,7 +806,7 @@ fn prepare_legato(notes: &mut [ScheduledNote]) {
 fn prepare_strings(notes: &mut [ScheduledNote], rate: u32) -> Result<(), ScheduleError> {
     let mut contacts = HashMap::<(InstrumentId, usize), [Option<usize>; 4]>::new();
     for i in 0..notes.len() {
-        let InstrumentKind::Synth(t) = notes[i].instrument_kind else {
+        let InstrumentKind::Synth(t) = &notes[i].instrument_kind else {
             continue;
         };
         let id = notes[i].performance.string_id;
