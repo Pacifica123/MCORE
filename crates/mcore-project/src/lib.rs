@@ -9,7 +9,7 @@ mod manifest;
 mod watch;
 
 pub use manifest::{ProjectManifest, parse_manifest};
-pub use mcore_language::Diagnostic;
+pub use mcore_language::{Diagnostic, describe_language};
 pub use watch::{ProjectWatchEvent, ProjectWatcher};
 
 use mcore_domain::ProjectDocument;

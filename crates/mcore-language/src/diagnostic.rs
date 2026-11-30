@@ -158,6 +158,25 @@ impl Diagnostic {
         }
     }
 
+    /// Stable machine-readable diagnostic; offsets are bytes, lines/columns one-based.
+    pub fn to_json(&self) -> String {
+        let start = self.range.start;
+        let end = self.range.end;
+        format!(
+            r#"{{"severity":{},"code":{},"message":{},"range":{{"path":{},"start":{{"byte":{},"line":{},"column":{}}},"end":{{"byte":{},"line":{},"column":{}}}}}}}"#,
+            json_string(&self.severity.to_string()),
+            json_string(self.code),
+            json_string(&self.message),
+            json_string(&self.range.path),
+            start.byte,
+            start.line,
+            start.column,
+            end.byte,
+            end.line,
+            end.column,
+        )
+    }
+
     pub fn render(&self) -> String {
         let header = format!(
             "{}:{}:{}: {}[{}]: {}",
@@ -194,6 +213,26 @@ impl Diagnostic {
             width = width
         )
     }
+}
+
+fn json_string(value: &str) -> String {
+    use std::fmt::Write;
+    let mut result = String::from("\"");
+    for ch in value.chars() {
+        match ch {
+            '"' => result.push_str("\\\""),
+            '\\' => result.push_str("\\\\"),
+            '\n' => result.push_str("\\n"),
+            '\r' => result.push_str("\\r"),
+            '\t' => result.push_str("\\t"),
+            ch if ch <= '\u{001f}' => {
+                let _ = write!(result, "\\u{:04x}", u32::from(ch));
+            }
+            ch => result.push(ch),
+        }
+    }
+    result.push('"');
+    result
 }
 
 fn source_position(source: &str, byte: usize) -> SourcePosition {

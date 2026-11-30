@@ -15,9 +15,7 @@ use mcore_domain::{
 };
 use std::collections::{HashMap, HashSet};
 
-const MAX_REPEAT_COUNT: u32 = 10_000;
-const MAX_EVENTS_PER_TRACK: usize = 100_000;
-const MAX_AUTOMATION_POINTS: usize = 100_000;
+use crate::contract::{MAX_AUTOMATION_POINTS, MAX_EVENTS_PER_TRACK, MAX_REPEAT_COUNT};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CompilationOutput {

@@ -35,7 +35,8 @@ const HELP: &str = "\
 MCORE — Music Computational Orchestration and Rhythmic Engine
 
 Usage:
-  mcore check [PROJECT]                 Parse and validate a project folder
+  mcore check [PROJECT] [--json]        Parse and validate a project folder
+  mcore describe [TOPIC] [--json]       Discover language constructs (JSON)
   mcore capture-loop [PROJECT] [OPTIONS] Capture an internal bus and loop it live
   mcore editor [PROJECT] [OPTIONS]      Open the local Pattern + editable 3D editor
   mcore live [PROJECT] [OPTIONS]        Play and apply external-editor changes
@@ -120,6 +121,8 @@ enum Command {
         maximum_voices: usize,
     },
     Check(PathBuf),
+    CheckJson(PathBuf),
+    Describe(Option<String>),
     Contracts,
     Editor {
         project: PathBuf,
@@ -181,6 +184,28 @@ fn parse_command(arguments: &[String]) -> Result<Command, String> {
         "contracts" if arguments.len() == 1 => Ok(Command::Contracts),
         "capture-loop" => parse_capture_loop(&arguments[1..]),
         "editor" => parse_editor(&arguments[1..]),
+        "describe" => {
+            let topics: Vec<_> = arguments[1..]
+                .iter()
+                .filter(|arg| *arg != "--json")
+                .collect();
+            match topics.as_slice() {
+                [] => Ok(Command::Describe(None)),
+                [topic] if !topic.starts_with('-') => Ok(Command::Describe(Some((*topic).clone()))),
+                _ => Err("describe accepts one optional TOPIC and --json".to_owned()),
+            }
+        }
+        "check" if arguments[1..].iter().any(|arg| arg == "--json") => {
+            let paths: Vec<_> = arguments[1..]
+                .iter()
+                .filter(|arg| *arg != "--json")
+                .collect();
+            match paths.as_slice() {
+                [] => Ok(Command::CheckJson(PathBuf::from("."))),
+                [path] => Ok(Command::CheckJson(PathBuf::from(path.as_str()))),
+                _ => Err("check accepts at most one PROJECT argument".to_owned()),
+            }
+        }
         "check" => match arguments.get(1..) {
             Some([]) => Ok(Command::Check(PathBuf::from("."))),
             Some([project]) => Ok(Command::Check(PathBuf::from(project))),
@@ -799,6 +824,15 @@ fn main() -> ExitCode {
             );
         }
         Command::Check(project) => return check_project(project),
+        Command::CheckJson(project) => return check_project_json(project),
+        Command::Describe(topic) => {
+            if let Some(description) = mcore_project::describe_language(topic.as_deref()) {
+                println!("{description}");
+            } else {
+                eprintln!("unknown language topic");
+                return ExitCode::FAILURE;
+            }
+        }
         Command::Editor {
             project,
             port,
@@ -1424,6 +1458,44 @@ fn arm_enter_stop(stop: StopToken) {
         let _ = io::stdin().read_line(&mut line);
         stop.request_stop();
     });
+}
+
+fn check_project_json(path: PathBuf) -> ExitCode {
+    let diagnostics = match load_project(&path) {
+        Err(diagnostics) => diagnostics,
+        Ok(project) => {
+            let errors = [
+                AssetCatalog::load(project.root(), project.document())
+                    .err()
+                    .map(|error| ("MCLI001", error.to_string())),
+                load_plugins(project.root())
+                    .err()
+                    .map(|error| ("MCLI002", error.to_string())),
+                load_spatial(project.root())
+                    .err()
+                    .map(|error| ("MCLI003", error.to_string())),
+            ];
+            errors
+                .into_iter()
+                .flatten()
+                .map(|(code, message)| {
+                    Diagnostic::file_error(path.display().to_string(), code, message)
+                })
+                .collect()
+        }
+    };
+    let ok = diagnostics.is_empty();
+    let items = diagnostics
+        .iter()
+        .map(Diagnostic::to_json)
+        .collect::<Vec<_>>()
+        .join(",");
+    println!(r#"{{"schema_version":1,"ok":{ok},"diagnostics":[{items}]}}"#);
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
 }
 
 fn check_project(project: PathBuf) -> ExitCode {

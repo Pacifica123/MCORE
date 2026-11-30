@@ -1,0 +1,125 @@
+//! Compact machine-readable language discovery. Limits are shared with compilation.
+
+pub(crate) const MAX_REPEAT_COUNT: u32 = 10_000;
+pub(crate) const MAX_EVENTS_PER_TRACK: usize = 100_000;
+pub(crate) const MAX_AUTOMATION_POINTS: usize = 100_000;
+
+const ENTRIES: &[(&str, &str)] = &[
+    (
+        "audio",
+        r#"{"name":"audio","signature":"audio NAME = wav(PATH)","returns":"declaration","contract":"Project-relative WAV path.","example":"audio glass = wav(\"assets/glass.wav\")"}"#,
+    ),
+    (
+        "tuning",
+        r#"{"name":"tuning","signature":"tuning NAME = edo(N, period: R, reference: R Hz)","returns":"declaration","contract":"N: positive u16; period > 1; reference > 0.","example":"tuning t = edo(19, period: 2, reference: 440 Hz)"}"#,
+    ),
+    (
+        "clock",
+        r#"{"name":"clock","signature":"clock NAME = tempo(R bpm) * meter(N/N) | PARENT.rate(R)[.phase(R)]","returns":"declaration","contract":"Positive tempo/rate; beat-based timeline.","example":"clock c = tempo(120 bpm) * meter(4/4)"}"#,
+    ),
+    (
+        "instrument",
+        r#"{"name":"instrument","signature":"instrument NAME = builtin.KIND(...)","returns":"declaration","contract":"Kinds: sine, synth, physics, guitar, sampler.","example":"instrument i = builtin.sine()"}"#,
+    ),
+    (
+        "builtin.sine",
+        r#"{"name":"builtin.sine","signature":"builtin.sine()","returns":"instrument","contract":"No parameters.","example":"instrument i = builtin.sine()"}"#,
+    ),
+    (
+        "builtin.physics",
+        r#"{"name":"builtin.physics","signature":"builtin.physics()","returns":"instrument","contract":"No parameters.","example":"instrument i = builtin.physics()"}"#,
+    ),
+    (
+        "builtin.guitar",
+        r#"{"name":"builtin.guitar","signature":"builtin.guitar()","returns":"instrument","contract":"No parameters.","example":"instrument i = builtin.guitar()"}"#,
+    ),
+    (
+        "builtin.sampler",
+        r#"{"name":"builtin.sampler","signature":"builtin.sampler(asset: NAME[, root_hz: N])","returns":"instrument","contract":"root_hz: positive u32; omit for unpitched playback.","example":"instrument i = builtin.sampler(asset: glass)"}"#,
+    ),
+    (
+        "builtin.synth",
+        r#"{"name":"builtin.synth","signature":"builtin.synth([FIELD: INTEGER, ...])","returns":"instrument","contract":"Integer field bounds below are parser-local; cross-field validation still applies. See instrument-cookbook.","example":"instrument i = builtin.synth(harmonics: 8, brightness: 60)","fields":[{"name":"string1_mhz","type":"integer","min":20000,"max":20000000,"default":0},{"name":"string2_mhz","type":"integer","min":20000,"max":20000000,"default":0},{"name":"string3_mhz","type":"integer","min":20000,"max":20000000,"default":0},{"name":"string4_mhz","type":"integer","min":20000,"max":20000000,"default":0},{"name":"acoustic_body","type":"integer","min":0,"max":1,"default":0},{"name":"body_dry","type":"integer","min":0,"max":100},{"name":"body_coupling","type":"integer","min":0,"max":100},{"name":"harmonics","type":"integer","min":1,"max":32,"default":8},{"name":"body_hz","type":"integer","min":0,"max":20000,"default":0},{"name":"brightness","type":"integer","min":0,"max":100,"default":60},{"name":"attack_ms","type":"integer","min":0,"max":60000,"default":8},{"name":"release_ms","type":"integer","min":0,"max":60000,"default":20},{"name":"decay_ms","type":"integer","min":0,"max":60000,"default":0},{"name":"vibrato_cents","type":"integer","min":0,"max":100,"default":0},{"name":"stiffness","type":"integer","min":0,"max":100,"default":0},{"name":"pick","type":"integer","min":0,"max":100,"default":0},{"name":"human_attack_pct","type":"integer","min":0,"max":100,"default":0},{"name":"human_pitch_cents","type":"integer","min":0,"max":100,"default":0},{"name":"human_velocity_pct","type":"integer","min":0,"max":100,"default":0},{"name":"phase_spread","type":"integer","min":0,"max":100,"default":0},{"name":"human_seed","type":"integer","min":0,"max":4294967295,"default":0},{"name":"physical_voice","type":"integer","min":0,"max":1,"default":0},{"name":"control_ms","type":"integer","min":1,"max":200,"default":12},{"name":"body_drive","type":"integer","min":0,"max":100,"default":70},{"name":"legato","type":"integer","min":0,"max":1,"default":0},{"name":"glide_ms","type":"integer","min":0,"max":2000,"default":0},{"name":"harmonic_mix","type":"integer","min":0,"max":100,"default":100},{"name":"noise_mix","type":"integer","min":0,"max":100,"default":0},{"name":"noise_color","type":"integer","min":0,"max":100,"default":50},{"name":"transient_mix","type":"integer","min":0,"max":100,"default":0},{"name":"transient_ms","type":"integer","min":1,"max":1000,"default":12},{"name":"resonance_mix","type":"integer","min":0,"max":100,"default":0},{"name":"resonator1_hz","type":"integer","min":0,"max":20000,"default":0},{"name":"resonator2_hz","type":"integer","min":0,"max":20000,"default":0},{"name":"resonator_decay_ms","type":"integer","min":1,"max":5000,"default":100},{"name":"brightness_end","type":"integer","min":0,"max":100,"default":null},{"name":"body_end","type":"integer","min":0,"max":100,"default":100},{"name":"excitation_start","type":"integer","min":0,"max":100,"default":100},{"name":"excitation_end","type":"integer","min":0,"max":100,"default":100},{"name":"vibrato_start_cents","type":"integer","min":0,"max":100,"default":null},{"name":"vibrato_rate_mhz","type":"integer","min":100,"max":20000,"default":5400},{"name":"pitch_start_cents","type":"integer","min":-1200,"max":1200,"default":0},{"name":"pitch_end_cents","type":"integer","min":-1200,"max":1200,"default":0},{"name":"mode1..mode32","type":"tuple","fields":["frequency_hz:20..20000","t60_ms:1..5000","signed_gain:-1000..1000"]},{"name":"partial1..partial32","type":"tuple","fields":["start:-1000..1000","end:-1000..1000","phase_mrad:-6284..6284"]}]}"#,
+    ),
+    (
+        "bus",
+        r#"{"name":"bus","signature":"bus NAME = KIND([output: NAME, gain: R, pan: R, ...])","returns":"declaration","contract":"master/channel/group/aux; gain 0..1, pan -1..1; non-master output required.","example":"bus master = master(gain: 3/4)"}"#,
+    ),
+    (
+        "send",
+        r#"{"name":"send","signature":"send NAME = SOURCE -> DEST(gain: R[, delay: N block | R beats on CLOCK])","returns":"declaration","contract":"Gain 0..1; feedback needs delay.","example":"send echo = dry -> wet(gain: 1/4, delay: 1 block)"}"#,
+    ),
+    (
+        "automation",
+        r#"{"name":"automation","signature":"automation NAME(target: BUS.gain|pan, clock: CLOCK, depth: R) { point(R,R) ... }","returns":"declaration","contract":"Positions in beats; normalized values -1..1.","example":"automation a(target: master.gain, clock: c, depth: 1/10) { point(0, 0) point(4, 1) }"}"#,
+    ),
+    (
+        "track",
+        r#"{"name":"track","signature":"track NAME(clock: NAME, tuning: NAME, instrument: NAME) -> BUS { STATEMENT* }","returns":"declaration","contract":"Sequential play cursor; independent track clocks.","example":"track p(clock: c, tuning: t, instrument: i) -> master { play note(0, duration: 1) }"}"#,
+    ),
+    (
+        "let",
+        r#"{"name":"let","signature":"let NAME = PATTERN","returns":"statement","contract":"Track-local, previous bindings only.","example":"let cell = seq(note(0, duration: 1/4), rest(duration: 1/4))"}"#,
+    ),
+    (
+        "play",
+        r#"{"name":"play","signature":"play PATTERN","returns":"statement","contract":"Append to sequential cursor.","example":"play cell.repeat(4)"}"#,
+    ),
+    (
+        "note",
+        r#"{"name":"note","signature":"note(DEGREE, duration: R[, velocity: R, pan: R, ...])","returns":"pattern","contract":"Degree: i64; duration > 0 beats; velocity 0..1 default 1; pan -1..1 default 0.","example":"note(7, duration: 1/8, velocity: 3/4)"}"#,
+    ),
+    (
+        "rest",
+        r#"{"name":"rest","signature":"rest(duration: R)","returns":"pattern","contract":"Positive duration in beats; no note.","example":"rest(duration: 1/4)"}"#,
+    ),
+    (
+        "seq",
+        r#"{"name":"seq","signature":"seq(PATTERN, ...)","returns":"pattern","contract":"Sequential composition.","example":"seq(note(0, duration: 1), rest(duration: 1))"}"#,
+    ),
+    (
+        "repeat",
+        r#"{"name":"repeat","signature":"PATTERN.repeat(N)","returns":"pattern","contract":"Positive integer; materializes finite events; see shared limits.","example":"cell.repeat(1000)"}"#,
+    ),
+    (
+        "stretch",
+        r#"{"name":"stretch","signature":"PATTERN.stretch(R)","returns":"pattern","contract":"Positive rational time multiplier.","example":"cell.stretch(3/2)"}"#,
+    ),
+    (
+        "event",
+        r#"{"name":"event","signature":"event NAME at R from STRING = note(...)","returns":"statement","contract":"Explicit materialized event with provenance; positions in beats.","example":"event e at 0 from \"event:p.00000\" = note(0, duration: 1)"}"#,
+    ),
+    (
+        "arrangement",
+        r#"{"name":"arrangement","signature":"arrangement NAME(clock: NAME, start: NAME, ...) { ... }","returns":"declaration","contract":"One finite arrangement graph; see nonlinear-arrangement-graph.","example":"See docs/nonlinear-arrangement-graph.md"}"#,
+    ),
+];
+
+/// Discover the language or one named construct as JSON (schema version 1).
+pub fn describe_language(topic: Option<&str>) -> Option<String> {
+    let entries = match topic {
+        Some(name) => vec![ENTRIES.iter().find(|entry| entry.0 == name)?.1],
+        None => ENTRIES.iter().map(|entry| entry.1).collect(),
+    };
+    Some(format!(
+        r#"{{"schema_version":1,"language":"mcore-v0","limits":{{"repeat":{MAX_REPEAT_COUNT},"events_per_track":{MAX_EVENTS_PER_TRACK},"automation_points":{MAX_AUTOMATION_POINTS}}},"constructs":[{}]}}"#,
+        entries.join(",")
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovery_has_known_topics_and_shared_limits() {
+        let all = describe_language(None).unwrap();
+        assert!(all.contains("\"repeat\":10000"));
+        assert!(
+            describe_language(Some("note"))
+                .unwrap()
+                .contains("duration")
+        );
+        assert!(describe_language(Some("missing")).is_none());
+    }
+}

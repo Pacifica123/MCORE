@@ -7,6 +7,8 @@
 #![forbid(unsafe_code)]
 
 mod compile;
+mod contract;
+pub use contract::describe_language;
 mod diagnostic;
 mod lexer;
 mod parser;
