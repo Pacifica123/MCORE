@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod manifest;
+mod modules;
 mod watch;
 
 pub use manifest::{ProjectManifest, parse_manifest};
@@ -26,9 +27,14 @@ pub struct LoadedProject {
     manifest: ProjectManifest,
     syntax: SyntaxTree,
     document: ProjectDocument,
+    modular: bool,
 }
 
 impl LoadedProject {
+    pub const fn is_modular(&self) -> bool {
+        self.modular
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -63,13 +69,14 @@ pub fn load_project(root: impl AsRef<Path>) -> Result<LoadedProject, Vec<Diagnos
     validate_entry_is_inside_root(&root, &entry_path)?;
     let score_source = read_utf8(&entry_path, MAX_SCORE_BYTES, "score entry")?;
 
-    let parsed = parse(entry_path.display().to_string(), score_source);
+    let expanded = modules::expand(&root, &entry_path, score_source)?;
+    let parsed = parse(entry_path.display().to_string(), expanded.text.clone());
     if !parsed.diagnostics.is_empty() {
-        return Err(parsed.diagnostics);
+        return Err(expanded.remap(parsed.diagnostics));
     }
     let compiled = compile(&parsed.syntax, manifest.metadata());
     let Some(document) = compiled.document else {
-        return Err(compiled.diagnostics);
+        return Err(expanded.remap(compiled.diagnostics));
     };
 
     Ok(LoadedProject {
@@ -77,6 +84,7 @@ pub fn load_project(root: impl AsRef<Path>) -> Result<LoadedProject, Vec<Diagnos
         manifest,
         syntax: parsed.syntax,
         document,
+        modular: expanded.modular,
     })
 }
 

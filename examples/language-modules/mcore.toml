@@ -1,0 +1,6 @@
+format = "mcore-project"
+format_version = 0
+project_id = "project:language-modules"
+title = "L8 module witness"
+entry = "score/main.mcore"
+deterministic_seed = 42

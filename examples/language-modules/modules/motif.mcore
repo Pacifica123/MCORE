@@ -1,0 +1,2 @@
+use std.rhythm
+pattern motif(root, d) { par(std-cell(root, d), std-offbeat(root + 11, d)) }

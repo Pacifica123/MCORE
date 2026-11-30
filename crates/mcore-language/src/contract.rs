@@ -8,6 +8,14 @@ pub(crate) const MAX_AUTOMATION_POINTS: usize = 100_000;
 
 const ENTRIES: &[(&str, &str)] = &[
     (
+        "include",
+        r#"{"name":"include","signature":"include \"modules/name.mcore\"","returns":"module declarations","contract":"Project loader header only, one import per line. Root-relative .mcore, no traversal or symlinks; depth 16, 64 files including entry, combined 8 MiB; dependencies first, once per canonical path; shared global namespace. Single-file editor rejects modular scores.","example":"include \"modules/motif.mcore\""}"#,
+    ),
+    (
+        "use",
+        r#"{"name":"use","signature":"use std.instruments | std.rhythm | std.spectral","returns":"standard module declarations","contract":"Header only; embedded versioned source; global std- prefix. std-glass, std-pulsar, std-cell(root,d), std-offbeat(root,d), std-sweep, std-sweep-pulse, std-difference.","example":"use std.rhythm"}"#,
+    ),
+    (
         "spatial.motion",
         r#"{"name":"spatial.motion","signature":"spatial.mcore: source NAME bus:ID azimuth=DEG elevation=DEG gain=G distance=M; motion NAME SECONDS AZIMUTH ELEVATION DISTANCE","returns":"spatial trajectory","contract":"Separate spatial.mcore sidecar. Source first, initial pose at zero. 1..1000 m, azimuth -180..180, elevation -90..90, 64 points including initial, strictly increasing seconds <=86400. Shortest azimuth arc; distance attenuation 1/m; hold last. No HRTF or propagation delay.","example":"motion lead 4 60 15 3"}"#,
     ),

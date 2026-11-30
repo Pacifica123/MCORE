@@ -1,0 +1,3 @@
+// Deterministic motif primitives; duration is in beats.
+pattern std-cell(root, d) { seq(note(root, duration: d), note(root + 7, duration: d)) }
+pattern std-offbeat(root, d) { seq(rest(duration: d), note(root, duration: d)) }

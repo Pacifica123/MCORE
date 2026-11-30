@@ -1,0 +1,13 @@
+use std.instruments
+include "modules/motif.mcore"
+use std.rhythm
+use std.spectral
+tuning t = edo(19, period: 2, reference: 440 Hz)
+clock c = tempo(120 bpm) * meter(4/4)
+bus master = master(gain: 1/2)
+track lead(clock: c, tuning: t, instrument: std-glass) -> master {
+    for i in 0..8 { play motif(i % 19, 1/4 beats) }
+}
+track sweep(clock: c, tuning: t, instrument: std-sweep-pulse) -> master {
+    play note(0, duration: 4 beats)
+}

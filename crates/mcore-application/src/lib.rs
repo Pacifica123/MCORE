@@ -151,6 +151,9 @@ pub struct Application {
 impl Application {
     pub fn open(root: impl AsRef<Path>) -> Result<Self, ApplicationError> {
         let loaded = load_project(root.as_ref()).map_err(ApplicationError::Project)?;
+        if loaded.is_modular() {
+            return Err(ApplicationError::InvalidSource("modular scores require direct source editing; the single-file editor cannot preserve module ownership".to_owned()));
+        }
         Ok(Self::from_loaded(loaded))
     }
 
