@@ -1,3 +1,5 @@
+mod analysis;
+
 use mcore_application::Application;
 use mcore_assets::{AssetCatalog, load_and_prepare};
 use mcore_audio::{
@@ -35,6 +37,7 @@ const HELP: &str = "\
 MCORE — Music Computational Orchestration and Rhythmic Engine
 
 Usage:
+  mcore analyze [PROJECT] [OPTIONS]   Native audio metrics and optional assertions (JSON)
   mcore check [PROJECT] [--json]        Parse and validate a project folder
   mcore describe [TOPIC] [--json]       Discover language constructs (JSON)
   mcore capture-loop [PROJECT] [OPTIONS] Capture an internal bus and loop it live
@@ -95,6 +98,13 @@ Live options:
   --apply BOUNDARY   block, beat[:CLOCK], bar[:CLOCK], or cycle:CLOCK
                      (default: bar of the first root clock)
 
+Analysis options:
+  --json              JSON output (default)
+  --assert            Evaluate project assertions.mcore
+  --range As..Bs      Analyze selected seconds (up to 3 decimals)
+  --tail-frames N     Include N frames after timeline
+  --route, --sample-rate, --block-size, --voices as for probe
+
 Editor options:
   --port N           Local HTTP port (default: 3210)
   --no-open          Do not launch xdg-open automatically
@@ -119,6 +129,14 @@ enum Command {
         sample_rate: Option<u32>,
         block_frames: Option<usize>,
         maximum_voices: usize,
+    },
+    Analyze {
+        project: PathBuf,
+        route: Option<String>,
+        sample_rate: u32,
+        block_frames: usize,
+        maximum_voices: usize,
+        options: analysis::Options,
     },
     Check(PathBuf),
     CheckJson(PathBuf),
@@ -213,6 +231,7 @@ fn parse_command(arguments: &[String]) -> Result<Command, String> {
         },
         "live" => parse_live(&arguments[1..]),
         "play" => parse_play(&arguments[1..]),
+        "analyze" => analysis::parse(&arguments[1..]),
         "probe" => parse_probe(&arguments[1..]),
         "render" => parse_render(&arguments[1..]),
         "watch" => parse_watch(&arguments[1..]),
@@ -821,6 +840,23 @@ fn main() -> ExitCode {
                 sample_rate,
                 block_frames,
                 maximum_voices,
+            );
+        }
+        Command::Analyze {
+            project,
+            route,
+            sample_rate,
+            block_frames,
+            maximum_voices,
+            options,
+        } => {
+            return analysis::run(
+                project,
+                route,
+                sample_rate,
+                block_frames,
+                maximum_voices,
+                options,
             );
         }
         Command::Check(project) => return check_project(project),

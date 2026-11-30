@@ -7,7 +7,9 @@
 
 #![forbid(unsafe_code)]
 
+mod analysis;
 mod wav;
+pub use analysis::{AudioAnalysis, analyze_snapshot};
 
 pub use wav::{
     RenderReport, WavEncoding, WavRenderError, WavRenderOptions, render_snapshot_to_wav,

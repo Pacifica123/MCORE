@@ -1,0 +1,5 @@
+assert peak <= 1
+assert rms > 0.001
+assert nonfinite_samples == 0
+assert overload_samples == 0
+assert stolen_voices == 0

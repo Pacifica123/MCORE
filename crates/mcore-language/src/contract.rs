@@ -8,6 +8,14 @@ pub(crate) const MAX_AUTOMATION_POINTS: usize = 100_000;
 
 const ENTRIES: &[(&str, &str)] = &[
     (
+        "analyze",
+        r#"{"name":"analyze","signature":"mcore analyze PROJECT [--json] [--assert] [--range As..Bs] [--tail-frames N]","returns":"native audio metrics JSON","contract":"Pre-quantization output; max rendered prefix 600s; peak/rms linear, duration_s, dc_offset, silence_fraction, stereo_correlation, spectral_centroid_hz (Hann FFT power weighted), low_fraction/mid_fraction/high_fraction, overload_samples, nonfinite_samples, started_notes, stolen_voices, feedback_clamps, plugin_failed_nodes. Engine counters cover rendered prefix; audio metrics selected range. Undefined metrics null.","example":"mcore analyze examples/language-motion --range 2s..6s --assert"}"#,
+    ),
+    (
+        "assert",
+        r#"{"name":"assert","signature":"assert METRIC OP NUMBER","returns":"boolean measurement constraint","contract":"One line per assertion in project assertions.mcore. Comparisons <= >= < > == !=; finite thresholds, <=64 assertions. Unavailable metric fails. Analyze --assert returns nonzero on failure; no arbitrary evaluation.","example":"assert overload_samples == 0"}"#,
+    ),
+    (
         "include",
         r#"{"name":"include","signature":"include \"modules/name.mcore\"","returns":"module declarations","contract":"Project loader header only, one import per line. Root-relative .mcore, no traversal or symlinks; depth 16, 64 files including entry, combined 8 MiB; dependencies first, once per canonical path; shared global namespace. Single-file editor rejects modular scores.","example":"include \"modules/motif.mcore\""}"#,
     ),
