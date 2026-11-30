@@ -8,3 +8,6 @@
 
 # Output of the documented default render command for the normative example.
 /examples/first-pulse/render.wav
+
+# Desktop local draft recovery (not musical project state).
+**/.mcore-desktop-recovery*

@@ -17,12 +17,16 @@ jobs:
         with:
           toolchain: "1.85.0"
           components: rustfmt
+      - name: Desktop Linux build metadata
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libgl1-mesa-dev libegl1-mesa-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev libxi-dev
       - name: Formatting
         run: cargo fmt --all -- --check
       - name: Compile
-        run: cargo check --workspace --all-targets
+        run: cargo check --workspace --all-targets --locked
       - name: Tests
-        run: cargo test --workspace --all-targets
+        run: cargo test --workspace --all-targets --locked
+      - name: Desktop headless integration
+        run: python3 -B tools/check_desktop.py
       - name: PH1 native physics qualification
         run: python3 -B tools/physics/check_physics.py
       - name: PH2 native mechanical qualification

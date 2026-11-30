@@ -551,3 +551,11 @@ comparison. Built-in repeats, ≥4 s clip duration and ≥2 s active-material
 proxy; active RMS matched within listening groups. No new solver or generator.
 See [transfer qualification](docs/physics/transfer-qualification.md).
 Run `python3 -B tools/physics/check_transfer_qualification.py` for qualification.
+
+## Native MCORE Desktop (Batch I)
+
+```sh
+cargo run --locked -p mcore-desktop -- examples/language-modules
+```
+
+Native Linux musical code IDE, not the legacy browser editor. For setup, session semantics, qualification and current limitations see [Desktop Batch I](docs/desktop-batch-i.md). Playback/transport belongs to Batch II.

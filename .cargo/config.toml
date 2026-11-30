@@ -1,0 +1,3 @@
+# Keep the existing Rust 1.85 contract when resolving new desktop dependencies.
+[resolver]
+incompatible-rust-versions = "fallback"

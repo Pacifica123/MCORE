@@ -6,6 +6,7 @@ members = [
     "crates/mcore-capture",
     "crates/mcore-cli",
     "crates/mcore-domain",
+    "crates/mcore-desktop",
     "crates/mcore-engine",
     "crates/mcore-editor",
     "crates/mcore-language",

@@ -10,6 +10,7 @@ mod compile;
 mod contract;
 pub use contract::describe_language;
 mod diagnostic;
+pub mod ide;
 mod lexer;
 mod parser;
 mod scalar;

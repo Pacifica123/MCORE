@@ -8,6 +8,8 @@
 #![forbid(unsafe_code)]
 
 mod analysis;
+mod assertions;
+pub use assertions::{Assertion, parse_assertions};
 mod wav;
 pub use analysis::{AudioAnalysis, analyze_snapshot};
 

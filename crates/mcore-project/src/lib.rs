@@ -11,10 +11,12 @@ mod watch;
 
 pub use manifest::{ProjectManifest, parse_manifest};
 pub use mcore_language::{Diagnostic, describe_language};
+pub use modules::SourceSegment;
 pub use watch::{ProjectWatchEvent, ProjectWatcher};
 
 use mcore_domain::ProjectDocument;
 use mcore_language::{SyntaxTree, compile, parse};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -28,11 +30,16 @@ pub struct LoadedProject {
     syntax: SyntaxTree,
     document: ProjectDocument,
     modular: bool,
+    sources: Vec<SourceSegment>,
 }
 
 impl LoadedProject {
     pub const fn is_modular(&self) -> bool {
         self.modular
+    }
+
+    pub fn sources(&self) -> &[SourceSegment] {
+        &self.sources
     }
 
     pub fn root(&self) -> &Path {
@@ -53,23 +60,15 @@ impl LoadedProject {
 }
 
 pub fn load_project(root: impl AsRef<Path>) -> Result<LoadedProject, Vec<Diagnostic>> {
-    let root = root.as_ref().to_path_buf();
-    if !root.is_dir() {
-        return Err(vec![Diagnostic::file_error(
-            root.display().to_string(),
-            "MCP001",
-            "project root is not a directory",
-        )]);
-    }
+    load_project_overlay(root, &BTreeMap::new())
+}
 
-    let manifest_path = root.join("mcore.toml");
-    let manifest_source = read_utf8(&manifest_path, MAX_MANIFEST_BYTES, "project manifest")?;
-    let manifest = parse_manifest(manifest_path.display().to_string(), &manifest_source)?;
-    let entry_path = root.join(manifest.entry());
-    validate_entry_is_inside_root(&root, &entry_path)?;
-    let score_source = read_utf8(&entry_path, MAX_SCORE_BYTES, "score entry")?;
-
-    let expanded = modules::expand(&root, &entry_path, score_source)?;
+/// Overlay keys are canonical paths of existing local files. Imports retain disk resolver rules.
+pub fn load_project_overlay(
+    root: impl AsRef<Path>,
+    overlay: &BTreeMap<PathBuf, String>,
+) -> Result<LoadedProject, Vec<Diagnostic>> {
+    let (root, manifest, entry_path, expanded) = resolve_score(root.as_ref(), overlay)?;
     let parsed = parse(entry_path.display().to_string(), expanded.text.clone());
     if !parsed.diagnostics.is_empty() {
         return Err(expanded.remap(parsed.diagnostics));
@@ -85,7 +84,50 @@ pub fn load_project(root: impl AsRef<Path>) -> Result<LoadedProject, Vec<Diagnos
         syntax: parsed.syntax,
         document,
         modular: expanded.modular,
+        sources: expanded.segments,
     })
+}
+
+/// Resolve module sources even if the musical body does not parse. Used for IDE navigation.
+pub fn resolve_project_sources(
+    root: impl AsRef<Path>,
+    overlay: &BTreeMap<PathBuf, String>,
+) -> Result<Vec<SourceSegment>, Vec<Diagnostic>> {
+    resolve_score(root.as_ref(), overlay).map(|(_, _, _, score)| score.segments)
+}
+
+fn resolve_score(
+    root: &Path,
+    overlay: &BTreeMap<PathBuf, String>,
+) -> Result<(PathBuf, ProjectManifest, PathBuf, modules::ExpandedScore), Vec<Diagnostic>> {
+    let root = root.to_path_buf();
+    if !root.is_dir() {
+        return Err(vec![Diagnostic::file_error(
+            root.display().to_string(),
+            "MCP001",
+            "project root is not a directory",
+        )]);
+    }
+
+    let manifest_path = root.join("mcore.toml");
+    let manifest_source = read_utf8(&manifest_path, MAX_MANIFEST_BYTES, "project manifest")?;
+    let manifest = parse_manifest(manifest_path.display().to_string(), &manifest_source)?;
+    let entry_path = root.join(manifest.entry());
+    validate_entry_is_inside_root(&root, &entry_path)?;
+    let canonical = fs::canonicalize(&entry_path).map_err(|e| {
+        vec![Diagnostic::file_error(
+            entry_path.display().to_string(),
+            "MCP002",
+            e.to_string(),
+        )]
+    })?;
+    let score_source = match overlay.get(&canonical) {
+        Some(text) => text.clone(),
+        None => read_utf8(&entry_path, MAX_SCORE_BYTES, "score entry")?,
+    };
+
+    let expanded = modules::expand_overlay(&root, &entry_path, score_source, overlay)?;
+    Ok((root, manifest, entry_path, expanded))
 }
 
 fn read_utf8(path: &Path, maximum_bytes: u64, label: &str) -> Result<String, Vec<Diagnostic>> {

@@ -12,5 +12,10 @@ mcore-domain = { path = "../mcore-domain" }
 mcore-language = { path = "../mcore-language" }
 mcore-project = { path = "../mcore-project" }
 
+mcore-plugin = { path = "../mcore-plugin" }
+mcore-spatial = { path = "../mcore-spatial" }
+mcore-view3d = { path = "../mcore-view3d" }
+mcore-render = { path = "../mcore-render" }
+
 [lints]
 workspace = true

@@ -1,23 +1,32 @@
 //! Header imports are resolved by the file-owning project layer, not the DSL parser.
 use crate::{MAX_SCORE_BYTES, read_utf8, validate_entry_is_inside_root};
 use mcore_language::{Diagnostic, DiagnosticSeverity, TextSpan};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 const MAX_MODULES: usize = 64;
 const MAX_DEPTH: usize = 16;
 
-struct Segment {
-    path: String,
-    original: String,
-    start: usize,
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SourceSegment {
+    pub path: String,
+    pub original: String,
+    pub start: usize,
+}
+
+impl SourceSegment {
+    pub fn local_span(&self, span: TextSpan) -> Option<TextSpan> {
+        let end = self.start + self.original.len();
+        (span.start >= self.start && span.end <= end && span.start <= span.end)
+            .then(|| TextSpan::new(span.start - self.start, span.end - self.start))
+    }
 }
 
 pub(crate) struct ExpandedScore {
     pub text: String,
     pub modular: bool,
-    segments: Vec<Segment>,
+    pub segments: Vec<SourceSegment>,
 }
 
 impl ExpandedScore {
@@ -69,6 +78,7 @@ impl ExpandedScore {
 
 struct Resolver<'a> {
     root: &'a Path,
+    overlay: &'a BTreeMap<PathBuf, String>,
     visiting: HashSet<String>,
     loaded: HashSet<String>,
     output: ExpandedScore,
@@ -79,15 +89,26 @@ fn problem(path: &str, message: impl Into<String>) -> Vec<Diagnostic> {
     vec![Diagnostic::file_error(path, "MCP201", message)]
 }
 
+#[cfg(test)]
 pub(crate) fn expand(
     root: &Path,
     entry: &Path,
     source: String,
 ) -> Result<ExpandedScore, Vec<Diagnostic>> {
+    expand_overlay(root, entry, source, &BTreeMap::new())
+}
+
+pub(crate) fn expand_overlay(
+    root: &Path,
+    entry: &Path,
+    source: String,
+    overlay: &BTreeMap<PathBuf, String>,
+) -> Result<ExpandedScore, Vec<Diagnostic>> {
     let entry_key = fs::canonicalize(entry)
         .map_err(|e| problem(&entry.display().to_string(), e.to_string()))?;
     let mut resolver = Resolver {
         root,
+        overlay,
         visiting: HashSet::new(),
         loaded: HashSet::new(),
         output: ExpandedScore {
@@ -179,6 +200,9 @@ impl Resolver<'_> {
                     if raw.is_empty()
                         || !raw.is_ascii()
                         || raw.contains('\\')
+                        || raw
+                            .split('/')
+                            .any(|part| part.is_empty() || part == "." || part == "..")
                         || relative.extension().and_then(|s| s.to_str()) != Some("mcore")
                         || !relative
                             .components()
@@ -204,7 +228,10 @@ impl Resolver<'_> {
                         fs::canonicalize(&target).map_err(|e| problem(&path, e.to_string()))?;
                     let id = canonical.to_string_lossy().into_owned();
                     if !self.loaded.contains(&id) {
-                        let text = read_utf8(&target, MAX_SCORE_BYTES, "score module")?;
+                        let text = match self.overlay.get(&canonical) {
+                            Some(text) => text.clone(),
+                            None => read_utf8(&target, MAX_SCORE_BYTES, "score module")?,
+                        };
                         self.visit(id, target.display().to_string(), text, depth + 1)?;
                     }
                 }
@@ -218,7 +245,7 @@ impl Resolver<'_> {
         }
         let start = self.output.text.len();
         self.output.text.push_str(&masked);
-        self.output.segments.push(Segment {
+        self.output.segments.push(SourceSegment {
             path,
             original,
             start,

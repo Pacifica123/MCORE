@@ -6,6 +6,9 @@
 
 #![forbid(unsafe_code)]
 
+mod session;
+pub use session::{EditingSession, SourceBuffers, ValidationInput, ValidationResult};
+
 use mcore_domain::{
     ArrangementTransitionKind, BusKind, EventOrigin, Pitch, ProjectDocument, Rational, UnitValue,
 };

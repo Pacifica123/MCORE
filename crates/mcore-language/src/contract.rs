@@ -7,7 +7,7 @@ pub(crate) const MAX_REPEAT_COUNT: u32 = 10_000;
 pub(crate) const MAX_EVENTS_PER_TRACK: usize = 100_000;
 pub(crate) const MAX_AUTOMATION_POINTS: usize = 100_000;
 
-const ENTRIES: &[(&str, &str)] = &[
+pub(crate) const ENTRIES: &[(&str, &str)] = &[
     (
         "euclidean",
         r#"{"name":"euclidean","signature":"euclidean(HITS, STEPS, DEGREE, SLOT[, ROTATION])","returns":"pattern","contract":"0<=hits<=steps<=10000, steps>=1; positive beat slot; positive rotation delays hits; exact modular distribution, first hit at slot 0 when unrotated. Empty slots are rests.","example":"euclidean(5, 13, 7, 1/8 beats, 2)"}"#,
@@ -47,6 +47,66 @@ const ENTRIES: &[(&str, &str)] = &[
     (
         "builtin.graph",
         r#"{"name":"builtin.graph","signature":"builtin.graph(NODE, ...)","returns":"instrument","contract":"1..8 mono nodes; inputs are zero-based earlier node indices; last node is output; no feedback. CTRL is scalar or curve(NAME). pitch() follows note pitch; sine(RATE) absolute 0.01..20000 Hz; pulse/heterodyne signatures as builtins; noise() seeded; gain(I,CTRL) 0..1; mix(A,B) averages; multiply(A,B); lowpass(I,CTRL)/highpass(I,CTRL) cutoff 1..20000 Hz; resonator(I,CTRL,DECAY_MS) frequency 1..20000 Hz, decay 1..5000 ms; saturate(I,CTRL) drive 0..8. Nonlinear nodes may alias; stateful filter history resets on seek.","example":"instrument g = builtin.graph(pulse(440 Hz, 1/8, 1, 16), resonator(0, 1320 Hz, 300 ms), mix(0, 1), gain(2, 1/2))"}"#,
+    ),
+    (
+        "tempo",
+        r#"{"name":"tempo","signature":"tempo(R bpm)","returns":"clock","contract":"Positive tempo in bpm.","example":"tempo(120 bpm)"}"#,
+    ),
+    (
+        "meter",
+        r#"{"name":"meter","signature":"meter(N/N)","returns":"clock","contract":"Positive integer numerator and denominator.","example":"meter(4/4)"}"#,
+    ),
+    (
+        "edo",
+        r#"{"name":"edo","signature":"edo(N, period: R, reference: R Hz)","returns":"tuning","contract":"Positive u16 divisions; period > 1; reference > 0.","example":"edo(19, period: 2, reference: 440 Hz)"}"#,
+    ),
+    (
+        "pitch",
+        r#"{"name":"pitch","signature":"pitch()","returns":"graph node","contract":"Follows note pitch.","example":"pitch()"}"#,
+    ),
+    (
+        "noise",
+        r#"{"name":"noise","signature":"noise()","returns":"graph node","contract":"Seeded noise.","example":"noise()"}"#,
+    ),
+    (
+        "sine",
+        r#"{"name":"sine","signature":"sine(RATE)","returns":"graph node","contract":"Rate 0.01..20000 Hz.","example":"sine(440 Hz)"}"#,
+    ),
+    (
+        "pulse",
+        r#"{"name":"pulse","signature":"pulse(RATE, DUTY, AMPLITUDE, HARMONICS)","returns":"graph node","contract":"See builtin.pulse.","example":"pulse(440 Hz, 1/8, 1, 16)"}"#,
+    ),
+    (
+        "heterodyne",
+        r#"{"name":"heterodyne","signature":"heterodyne(CARRIER_A, CARRIER_B, DUTY, AMPLITUDE, HARMONICS)","returns":"graph node","contract":"See builtin.heterodyne.","example":"heterodyne(42000 Hz, 42880 Hz, 1/10, 1/2, 8)"}"#,
+    ),
+    (
+        "gain",
+        r#"{"name":"gain","signature":"gain(INPUT, AMOUNT)","returns":"graph node","contract":"Earlier zero-based input; scalar or curve 0..1.","example":"gain(0, 1/2)"}"#,
+    ),
+    (
+        "mix",
+        r#"{"name":"mix","signature":"mix(A, B)","returns":"graph node","contract":"Earlier zero-based inputs; averages.","example":"mix(0, 1)"}"#,
+    ),
+    (
+        "multiply",
+        r#"{"name":"multiply","signature":"multiply(A, B)","returns":"graph node","contract":"Earlier zero-based inputs.","example":"multiply(0, 1)"}"#,
+    ),
+    (
+        "lowpass",
+        r#"{"name":"lowpass","signature":"lowpass(INPUT, CUTOFF)","returns":"graph node","contract":"Earlier input; cutoff 1..20000 Hz.","example":"lowpass(0, 800 Hz)"}"#,
+    ),
+    (
+        "highpass",
+        r#"{"name":"highpass","signature":"highpass(INPUT, CUTOFF)","returns":"graph node","contract":"Earlier input; cutoff 1..20000 Hz.","example":"highpass(0, 200 Hz)"}"#,
+    ),
+    (
+        "resonator",
+        r#"{"name":"resonator","signature":"resonator(INPUT, FREQ, DECAY)","returns":"graph node","contract":"Earlier input; frequency 1..20000 Hz; decay 1..5000 ms.","example":"resonator(0, 1320 Hz, 300 ms)"}"#,
+    ),
+    (
+        "saturate",
+        r#"{"name":"saturate","signature":"saturate(INPUT, DRIVE)","returns":"graph node","contract":"Earlier input; scalar or curve drive 0..8; may alias.","example":"saturate(0, 2)"}"#,
     ),
     (
         "builtin.pulse",
