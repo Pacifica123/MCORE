@@ -21,6 +21,30 @@ pub const SPATIAL_MANIFEST_FILE: &str = "spatial.mcore";
 pub const MAX_SPATIAL_SOURCES: usize = 32;
 pub const MAX_OUTPUT_CHANNELS: usize = 6;
 const MAX_SOURCE_GAIN: f32 = 4.0;
+const MAX_MOTION_POINTS: usize = 64;
+const MAX_MOTION_SECONDS: f64 = 86_400.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MotionPoint {
+    seconds: f64,
+    azimuth: f32,
+    elevation: f32,
+    distance: f32,
+}
+
+fn coefficients(azimuth: f32, elevation: f32, gain: f32, distance: f32) -> AmbisonicCoefficients {
+    let azimuth = azimuth * PI / 180.0;
+    let elevation = elevation * PI / 180.0;
+    let horizontal = elevation.cos();
+    let gain = gain / distance.max(1.0);
+    AmbisonicCoefficients {
+        w: gain * FRAC_1_SQRT_2,
+        x: gain * horizontal * azimuth.cos(),
+        y: gain * horizontal * azimuth.sin(),
+        z: gain * elevation.sin(),
+    }
+}
+
 const MAX_SPATIAL_MANIFEST_BYTES: u64 = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -90,6 +114,7 @@ pub struct SpatialSource {
     azimuth_degrees: f32,
     elevation_degrees: f32,
     gain: f32,
+    motion: Vec<MotionPoint>,
 }
 
 impl SpatialSource {
@@ -144,7 +169,7 @@ impl SpatialScene {
 
     pub fn parse(source: &str) -> Result<Self, SpatialManifestError> {
         let mut decoder = None;
-        let mut sources = Vec::new();
+        let mut sources: Vec<SpatialSource> = Vec::new();
         let mut names = HashSet::new();
 
         for (line_index, raw_line) in source.lines().enumerate() {
@@ -208,6 +233,7 @@ impl SpatialScene {
                     let mut azimuth = None;
                     let mut elevation = 0.0f32;
                     let mut gain = 1.0f32;
+                    let mut distance = 1.0f32;
                     for option in &fields[3..] {
                         let (key, value) =
                             option
@@ -237,11 +263,12 @@ impl SpatialScene {
                             "azimuth" => azimuth = Some(value),
                             "elevation" => elevation = value,
                             "gain" => gain = value,
+                            "distance" => distance = value,
                             other => {
                                 return Err(SpatialManifestError::Syntax {
                                     line: line_number,
                                     message: format!(
-                                        "unknown source option {other:?}; expected azimuth, elevation, or gain"
+                                        "unknown source option {other:?}; expected azimuth, elevation, gain, or distance"
                                     ),
                                 });
                             }
@@ -269,19 +296,63 @@ impl SpatialScene {
                             message: format!("gain must be between 0 and {MAX_SOURCE_GAIN}"),
                         });
                     }
+                    if !(1.0..=1000.0).contains(&distance) {
+                        return Err(SpatialManifestError::Syntax {
+                            line: line_number,
+                            message: "distance must be 1..1000 metres".to_owned(),
+                        });
+                    }
                     sources.push(SpatialSource {
                         name,
                         bus,
                         azimuth_degrees: azimuth,
                         elevation_degrees: elevation,
                         gain,
+                        motion: vec![MotionPoint {
+                            seconds: 0.0,
+                            azimuth,
+                            elevation,
+                            distance,
+                        }],
+                    });
+                }
+                Some("motion") => {
+                    let invalid = || {
+                        SpatialManifestError::Syntax { line: line_number, message: "motion syntax: motion NAME SECONDS AZIMUTH ELEVATION DISTANCE; source must precede motion, times strictly increasing (0,86400], angles -180..180/-90..90, distance 1..1000 m, max 64 points including initial source".to_owned() }
+                    };
+                    if fields.len() != 6 {
+                        return Err(invalid());
+                    }
+                    let source = sources
+                        .iter_mut()
+                        .find(|s| s.name == fields[1])
+                        .ok_or_else(invalid)?;
+                    let seconds = fields[2].parse::<f64>().map_err(|_| invalid())?;
+                    let azimuth = fields[3].parse::<f32>().map_err(|_| invalid())?;
+                    let elevation = fields[4].parse::<f32>().map_err(|_| invalid())?;
+                    let distance = fields[5].parse::<f32>().map_err(|_| invalid())?;
+                    if !seconds.is_finite()
+                        || seconds <= source.motion.last().expect("initial point").seconds
+                        || seconds > MAX_MOTION_SECONDS
+                        || !(-180.0..=180.0).contains(&azimuth)
+                        || !(-90.0..=90.0).contains(&elevation)
+                        || !(1.0..=1000.0).contains(&distance)
+                        || source.motion.len() >= MAX_MOTION_POINTS
+                    {
+                        return Err(invalid());
+                    }
+                    source.motion.push(MotionPoint {
+                        seconds,
+                        azimuth,
+                        elevation,
+                        distance,
                     });
                 }
                 Some(other) => {
                     return Err(SpatialManifestError::Syntax {
                         line: line_number,
                         message: format!(
-                            "unknown spatial declaration {other:?}; expected decoder or source"
+                            "unknown spatial declaration {other:?}; expected decoder, source, or motion"
                         ),
                     });
                 }
@@ -357,6 +428,8 @@ pub struct PreparedSpatialSource {
     bus: BusId,
     bus_index: usize,
     coefficients: AmbisonicCoefficients,
+    motion: Vec<MotionPoint>,
+    gain: f32,
 }
 
 impl PreparedSpatialSource {
@@ -374,6 +447,26 @@ impl PreparedSpatialSource {
 
     pub const fn coefficients(&self) -> AmbisonicCoefficients {
         self.coefficients
+    }
+
+    pub fn coefficients_at(&self, seconds: f64) -> AmbisonicCoefficients {
+        if self.motion.len() <= 1 || seconds <= 0.0 || !seconds.is_finite() {
+            return self.coefficients;
+        }
+        let i = self.motion.partition_point(|p| p.seconds <= seconds);
+        let a = self.motion[i.saturating_sub(1)];
+        let Some(b) = self.motion.get(i) else {
+            return coefficients(a.azimuth, a.elevation, self.gain, a.distance);
+        };
+        let u = ((seconds - a.seconds) / (b.seconds - a.seconds)) as f32;
+        // Interpolate the shortest azimuth arc, not the Cartesian encoder vector.
+        let delta = (b.azimuth - a.azimuth + 180.0).rem_euclid(360.0) - 180.0;
+        coefficients(
+            a.azimuth + u * delta,
+            a.elevation + u * (b.elevation - a.elevation),
+            self.gain,
+            a.distance + u * (b.distance - a.distance),
+        )
     }
 }
 
@@ -405,19 +498,19 @@ impl PreparedSpatialScene {
         for source in scene.sources {
             let resolved = bus_index(&source.bus)
                 .ok_or_else(|| SpatialPrepareError::MissingBus(source.bus.clone()))?;
-            let azimuth = source.azimuth_degrees * PI / 180.0;
-            let elevation = source.elevation_degrees * PI / 180.0;
-            let horizontal = elevation.cos();
+            let initial = source.motion[0];
             sources.push(PreparedSpatialSource {
                 name: source.name,
                 bus: source.bus,
                 bus_index: resolved,
-                coefficients: AmbisonicCoefficients {
-                    w: source.gain * FRAC_1_SQRT_2,
-                    x: source.gain * horizontal * azimuth.cos(),
-                    y: source.gain * horizontal * azimuth.sin(),
-                    z: source.gain * elevation.sin(),
-                },
+                coefficients: coefficients(
+                    initial.azimuth,
+                    initial.elevation,
+                    source.gain,
+                    initial.distance,
+                ),
+                motion: source.motion,
+                gain: source.gain,
             });
         }
 
@@ -452,7 +545,15 @@ impl PreparedSpatialScene {
         self.passthrough_master_bus.is_some()
     }
 
-    pub fn decode_frame<F>(&self, mut source_frame: F, output: &mut [f32])
+    pub fn decode_frame<F>(&self, source_frame: F, output: &mut [f32])
+    where
+        F: FnMut(usize, usize) -> (f32, f32),
+    {
+        self.decode_frame_at(0.0, source_frame, output);
+    }
+
+    /// Stateless absolute transport time: deterministic across block partitions and seeks.
+    pub fn decode_frame_at<F>(&self, seconds: f64, mut source_frame: F, output: &mut [f32])
     where
         F: FnMut(usize, usize) -> (f32, f32),
     {
@@ -474,7 +575,7 @@ impl PreparedSpatialScene {
         for (source_index, source) in self.sources.iter().enumerate() {
             let (left, right) = source_frame(source_index, source.bus_index);
             let mono = 0.5 * (left + right);
-            let coefficients = source.coefficients;
+            let coefficients = source.coefficients_at(seconds);
             w += mono * coefficients.w;
             x += mono * coefficients.x;
             y += mono * coefficients.y;
@@ -565,6 +666,38 @@ impl Error for SpatialPrepareError {}
 mod tests {
     use super::{PreparedSpatialScene, SpatialDecoder, SpatialManifestError, SpatialScene};
     use mcore_domain::BusId;
+
+    #[test]
+    fn motion_interpolates_angles_distance_and_holds_end() {
+        let scene = SpatialScene::parse(
+            "decoder foa\nsource lead bus:lead azimuth=0 distance=1\nmotion lead 2 90 0 3\n",
+        )
+        .unwrap();
+        let prepared = PreparedSpatialScene::prepare(scene, 0, |_| Some(1)).unwrap();
+        let source = &prepared.sources()[0];
+        let middle = source.coefficients_at(1.0);
+        assert!((middle.x - 0.5 * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+        assert!((middle.y - middle.x).abs() < 1e-6);
+        assert!((source.coefficients_at(2.0).y - 1.0 / 3.0).abs() < 1e-6);
+        assert_eq!(source.coefficients_at(2.0), source.coefficients_at(20.0));
+        let mut output = [0.0; 6];
+        prepared.decode_frame_at(1.0, |_, _| (1.0, 1.0), &mut output);
+        assert!((output[1] - middle.y).abs() < 1e-6);
+    }
+
+    #[test]
+    fn motion_rejects_invalid_time_distance_and_unknown_source() {
+        for line in [
+            "motion lead 0 90 0 2",
+            "motion lead 1 90 0 0",
+            "motion missing 1 90 0 2",
+            "motion lead NaN 90 0 2",
+            "motion lead 1 90 91 2",
+        ] {
+            let text = format!("decoder stereo\nsource lead bus:lead azimuth=0\n{line}\n");
+            assert!(SpatialScene::parse(&text).is_err(), "{line}");
+        }
+    }
 
     #[test]
     fn parses_explicit_foa_scene() {

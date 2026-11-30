@@ -8,6 +8,10 @@ pub(crate) const MAX_AUTOMATION_POINTS: usize = 100_000;
 
 const ENTRIES: &[(&str, &str)] = &[
     (
+        "spatial.motion",
+        r#"{"name":"spatial.motion","signature":"spatial.mcore: source NAME bus:ID azimuth=DEG elevation=DEG gain=G distance=M; motion NAME SECONDS AZIMUTH ELEVATION DISTANCE","returns":"spatial trajectory","contract":"Separate spatial.mcore sidecar. Source first, initial pose at zero. 1..1000 m, azimuth -180..180, elevation -90..90, 64 points including initial, strictly increasing seconds <=86400. Shortest azimuth arc; distance attenuation 1/m; hold last. No HRTF or propagation delay.","example":"motion lead 4 60 15 3"}"#,
+    ),
+    (
         "builtin.graph",
         r#"{"name":"builtin.graph","signature":"builtin.graph(NODE, ...)","returns":"instrument","contract":"1..8 mono nodes; inputs are zero-based earlier node indices; last node is output; no feedback. CTRL is scalar or curve(NAME). pitch() follows note pitch; sine(RATE) absolute 0.01..20000 Hz; pulse/heterodyne signatures as builtins; noise() seeded; gain(I,CTRL) 0..1; mix(A,B) averages; multiply(A,B); lowpass(I,CTRL)/highpass(I,CTRL) cutoff 1..20000 Hz; resonator(I,CTRL,DECAY_MS) frequency 1..20000 Hz, decay 1..5000 ms; saturate(I,CTRL) drive 0..8. Nonlinear nodes may alias; stateful filter history resets on seek.","example":"instrument g = builtin.graph(pulse(440 Hz, 1/8, 1, 16), resonator(0, 1320 Hz, 300 ms), mix(0, 1), gain(2, 1/2))"}"#,
     ),

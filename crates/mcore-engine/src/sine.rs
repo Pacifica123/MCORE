@@ -910,7 +910,9 @@ impl SineEngine {
         let output_blocks = &mut self.output_blocks;
         let mut decoded = [0.0f32; MAX_OUTPUT_CHANNELS];
         for frame_index in 0..frames {
-            spatial.decode_frame(
+            spatial.decode_frame_at(
+                (self.frame - frames as i64 + frame_index as i64) as f64
+                    / f64::from(self.snapshot.sample_rate().get()),
                 |source_index, bus_index| {
                     if bus_index == master_bus {
                         (master_left[frame_index], master_right[frame_index])

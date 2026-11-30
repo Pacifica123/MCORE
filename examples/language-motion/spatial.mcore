@@ -1,0 +1,6 @@
+decoder stereo
+source pulse bus:lead azimuth=-75 elevation=0 gain=1 distance=1
+motion pulse 2 -75 0 1
+motion pulse 4 75 20 1
+motion pulse 6 75 20 5
+motion pulse 8 0 0 10

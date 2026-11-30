@@ -1,0 +1,6 @@
+format = "mcore-project"
+format_version = 0
+project_id = "project:language-motion"
+title = "L7 motion witness"
+entry = "score/main.mcore"
+deterministic_seed = 42

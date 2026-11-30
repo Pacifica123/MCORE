@@ -1,0 +1,8 @@
+tuning t = edo(19, period: 2, reference: 440 Hz)
+clock c = tempo(120 bpm) * meter(4/4)
+instrument p = builtin.pulse(220 Hz, 1/10, 1/2, 16)
+bus master = master(gain: 1)
+bus lead = channel(output: master, gain: 1/2)
+track stream(clock: c, tuning: t, instrument: p) -> lead {
+    play note(0, duration: 16 beats)
+}
