@@ -1,3 +1,4 @@
+use crate::pulse::PulseVoice;
 use mcore_capture::CaptureProcessor;
 use mcore_domain::{Articulation, InstrumentKind};
 use mcore_mixer::{MixerConfigError, MixerRuntime, StereoFrame};
@@ -37,6 +38,7 @@ struct Voice {
 
 #[derive(Clone, Copy, Debug)]
 enum VoiceSource {
+    Pulse(PulseVoice),
     Sine,
     Synth(ModalVoice),
     Physical(PhysicalVoice),
@@ -774,6 +776,13 @@ impl SineEngine {
                     voice.gain_ramp -= 1;
                 }
                 let input = match &mut voice.source {
+                    VoiceSource::Pulse(pulse) => {
+                        let sample = pulse.next();
+                        StereoFrame {
+                            left: sample * voice.left_gain,
+                            right: sample * voice.right_gain,
+                        }
+                    }
                     VoiceSource::Sine => {
                         let sample = voice.phase.sin() as f32;
                         voice.phase = (voice.phase + voice.phase_step) % TAU;
@@ -1048,6 +1057,12 @@ impl SineEngine {
         let mut left_gain = note.left_gain();
         let mut right_gain = note.right_gain();
         let source = match note.instrument_kind() {
+            InstrumentKind::Pulse(spec) => VoiceSource::Pulse(PulseVoice::new(
+                spec,
+                f64::from(self.snapshot.sample_rate().get()),
+                elapsed_frames,
+                (gate_frame - note.performance_gate().on_frame) as f64,
+            )),
             InstrumentKind::BuiltinSine => VoiceSource::Sine,
             InstrumentKind::BuiltinPhysics | InstrumentKind::BuiltinGuitar => {
                 unreachable!("PH note bypasses voice pool")

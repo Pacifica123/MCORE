@@ -435,6 +435,9 @@ impl Compiler<'_> {
                 }
             };
             let instrument = match &declaration.kind {
+                InstrumentKindSyntax::Pulse(spec) => {
+                    Instrument::new(id.clone(), InstrumentKind::Pulse(*spec))
+                }
                 InstrumentKindSyntax::BuiltinSine => {
                     Instrument::new(id.clone(), InstrumentKind::BuiltinSine)
                 }

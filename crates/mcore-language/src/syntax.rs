@@ -97,6 +97,7 @@ pub struct ClockDeclaration {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum InstrumentKindSyntax {
+    Pulse(mcore_domain::PulseSpec),
     BuiltinSine,
     BuiltinPhysics,
     BuiltinGuitar,

@@ -8,7 +8,9 @@
 
 mod control;
 mod document;
+mod pulse;
 pub use control::{ControlCurve, MAX_CONTROL_POINTS};
+pub use pulse::PulseSpec;
 mod id;
 mod pitch;
 mod time;

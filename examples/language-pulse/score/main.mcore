@@ -1,0 +1,15 @@
+// One event per continuous pulse process; no asset or external synthesis.
+tuning t = edo(19, period: 2, reference: 440 Hz)
+clock c = tempo(120 bpm) * meter(4/4)
+curve sweep = linear(0, 7 Hz, 1/4, 55 Hz, 1/2, 440 Hz, 1, 1760 Hz)
+curve level = linear(0, 1/5, 1/2, 1, 1, 0)
+instrument p = builtin.pulse(curve(sweep), 1/10, curve(level), 16)
+instrument h = builtin.heterodyne(42000 Hz, 42880 Hz, 1/10, 1/3, 8)
+bus master = master(gain: 1/2)
+track stream(clock: c, tuning: t, instrument: p) -> master {
+    play note(0, duration: 16 beats)
+}
+track difference(clock: c, tuning: t, instrument: h) -> master {
+    play rest(duration: 8 beats)
+    play note(0, duration: 8 beats)
+}

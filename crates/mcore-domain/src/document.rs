@@ -358,6 +358,7 @@ impl Timbre {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InstrumentKind {
+    Pulse(crate::PulseSpec),
     Synth(Timbre),
     BuiltinSine,
     BuiltinPhysics,
@@ -1175,7 +1176,8 @@ impl ProjectDocument {
                     InstrumentKind::BuiltinSine
                     | InstrumentKind::BuiltinPhysics
                     | InstrumentKind::BuiltinGuitar
-                    | InstrumentKind::Synth(_),
+                    | InstrumentKind::Synth(_)
+                    | InstrumentKind::Pulse(_),
                     None,
                 ) => {}
                 (InstrumentKind::BuiltinSampler, Some(asset))
@@ -1192,7 +1194,8 @@ impl ProjectDocument {
                     InstrumentKind::BuiltinSine
                     | InstrumentKind::BuiltinPhysics
                     | InstrumentKind::BuiltinGuitar
-                    | InstrumentKind::Synth(_),
+                    | InstrumentKind::Synth(_)
+                    | InstrumentKind::Pulse(_),
                     Some(_),
                 )
                 | (InstrumentKind::BuiltinSampler, None) => {

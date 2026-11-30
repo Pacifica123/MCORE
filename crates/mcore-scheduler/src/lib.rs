@@ -548,7 +548,8 @@ pub fn prepare_snapshot_with_assets_plugins_spatial_for_route(
             InstrumentKind::BuiltinSine
             | InstrumentKind::BuiltinPhysics
             | InstrumentKind::BuiltinGuitar
-            | InstrumentKind::Synth(_) => None,
+            | InstrumentKind::Synth(_)
+            | InstrumentKind::Pulse(_) => None,
             InstrumentKind::BuiltinSampler => {
                 let asset_id = instrument.audio_asset().ok_or_else(|| {
                     ScheduleError::MissingInstrumentAsset(instrument.id().clone())

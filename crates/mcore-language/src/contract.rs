@@ -8,6 +8,14 @@ pub(crate) const MAX_AUTOMATION_POINTS: usize = 100_000;
 
 const ENTRIES: &[(&str, &str)] = &[
     (
+        "builtin.pulse",
+        r#"{"name":"builtin.pulse","signature":"builtin.pulse(RATE, DUTY, AMPLITUDE, HARMONICS)","returns":"instrument","contract":"Absolute rate 0.01..20000 Hz (scalar or curve); duty (0,1), amplitude 0..1 (scalar or curve), harmonics 1..32. AC-only band-limited periodic voice; one note gates it; pitch degree does not change rate.","example":"instrument p = builtin.pulse(curve(sweep), 1/10, 1/2, 16)"}"#,
+    ),
+    (
+        "builtin.heterodyne",
+        r#"{"name":"builtin.heterodyne","signature":"builtin.heterodyne(CARRIER_A, CARRIER_B, DUTY, AMPLITUDE, HARMONICS)","returns":"instrument","contract":"Carriers 20..96 kHz; nonzero difference <=20 kHz. Matched harmonic differences only; no ultrasonic output or literal carrier mixing.","example":"instrument h = builtin.heterodyne(42000 Hz, 42880 Hz, 1/10, 1/2, 8)"}"#,
+    ),
+    (
         "curve",
         r#"{"name":"curve","signature":"curve NAME = linear(POS, VALUE, POS, VALUE, ...)","returns":"control curve","contract":"2..8 exact normalized positions strictly increasing 0..1; consistent value dimension. Global, declaration before use. Reference via curve(NAME).","example":"curve sweep = linear(0, 7 Hz, 1, 1760 Hz)"}"#,
     ),
@@ -69,7 +77,7 @@ const ENTRIES: &[(&str, &str)] = &[
     ),
     (
         "instrument",
-        r#"{"name":"instrument","signature":"instrument NAME = builtin.KIND(...)","returns":"declaration","contract":"Kinds: sine, synth, physics, guitar, sampler.","example":"instrument i = builtin.sine()"}"#,
+        r#"{"name":"instrument","signature":"instrument NAME = builtin.KIND(...)","returns":"declaration","contract":"Kinds: sine, synth, physics, guitar, sampler, pulse, heterodyne.","example":"instrument i = builtin.sine()"}"#,
     ),
     (
         "builtin.sine",

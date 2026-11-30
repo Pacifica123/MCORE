@@ -8,6 +8,7 @@
 
 mod headless;
 mod physics_runtime;
+mod pulse;
 mod sine;
 
 pub use headless::{HeadlessBackend, HeadlessError, HeadlessReport};

@@ -523,6 +523,45 @@ impl Parser<'_> {
         Some(t)
     }
 
+    // Positional signature deliberately shared with graph pulse nodes.
+    fn parse_pulse_spec(&mut self, heterodyne: bool) -> Option<mcore_domain::PulseSpec> {
+        let start = self.current().span;
+        let (rate, carriers) = if heterodyne {
+            let a = self.parse_as(Dimension::HZ, 1, true)?;
+            self.expect(SyntaxTokenKind::Comma, "expected second carrier")?;
+            let b = self.parse_as(Dimension::HZ, 1, true)?;
+            (
+                None,
+                Some((
+                    Rational::new(a.numerator, a.denominator).ok()?,
+                    Rational::new(b.numerator, b.denominator).ok()?,
+                )),
+            )
+        } else {
+            (Some(self.parse_control(Dimension::HZ)?), None)
+        };
+        self.expect(SyntaxTokenKind::Comma, "expected duty")?;
+        let duty = self.parse_rational()?;
+        let duty = Rational::new(duty.numerator, duty.denominator).ok()?;
+        self.expect(SyntaxTokenKind::Comma, "expected amplitude")?;
+        let amplitude = self.parse_control(Dimension::SCALAR)?;
+        self.expect(SyntaxTokenKind::Comma, "expected harmonics")?;
+        let (harmonics, _) = self.parse_signed_integer()?;
+        let result = u8::try_from(harmonics)
+            .ok()
+            .and_then(|n| match (rate, carriers) {
+                (Some(rate), None) => mcore_domain::PulseSpec::new(rate, duty, amplitude, n),
+                (None, Some((a, b))) => {
+                    mcore_domain::PulseSpec::heterodyne(a, b, duty, amplitude, n)
+                }
+                _ => None,
+            });
+        if result.is_none() {
+            self.error(start,"MCL227","invalid pulse: rate 0.01..20000 Hz, duty (0,1), amplitude 0..1, harmonics 1..32; carriers 20000..96000 Hz with nonzero difference <=20000 Hz");
+        }
+        result
+    }
+
     fn parse_instrument(&mut self) -> Option<InstrumentDeclaration> {
         let start = self.expect_keyword("instrument")?.span;
         let name = self.expect_name("expected instrument name")?;
@@ -538,6 +577,9 @@ impl Parser<'_> {
             "expected '(' after builtin instrument kind",
         )?;
         let kind = match kind_name.text.as_str() {
+            "pulse" | "heterodyne" => {
+                InstrumentKindSyntax::Pulse(self.parse_pulse_spec(kind_name.text == "heterodyne")?)
+            }
             "sine" => InstrumentKindSyntax::BuiltinSine,
             "physics" => InstrumentKindSyntax::BuiltinPhysics,
             "guitar" => InstrumentKindSyntax::BuiltinGuitar,
@@ -576,7 +618,7 @@ impl Parser<'_> {
                     kind_name.span,
                     "MCL103",
                     format!(
-                        "unknown builtin instrument {unknown:?}; expected sine, synth, physics, guitar or sampler"
+                        "unknown builtin instrument {unknown:?}; expected sine, synth, physics, guitar, sampler, pulse or heterodyne"
                     ),
                 );
                 InstrumentKindSyntax::BuiltinSine
