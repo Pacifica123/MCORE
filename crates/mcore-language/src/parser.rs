@@ -1,3 +1,4 @@
+use crate::contract::{MAX_GENERATED_STEPS, MAX_PATTERN_DEPTH, MAX_REPEAT_COUNT};
 use crate::lexer::lex;
 use crate::scalar::{Dimension, Quantity};
 use crate::{
@@ -36,6 +37,11 @@ pub fn parse(path: impl Into<String>, source: impl Into<String>) -> ParseOutput 
             cursor: 0,
             constants: HashMap::new(),
             scalar_depth: 0,
+            patterns: HashMap::new(),
+            active_patterns: Vec::new(),
+            expression_depth: 0,
+            loop_depth: 0,
+            generated_steps: 0,
             diagnostics,
         };
         let declarations = parser.parse_document();
@@ -48,6 +54,14 @@ pub fn parse(path: impl Into<String>, source: impl Into<String>) -> ParseOutput 
     }
 }
 
+#[derive(Clone)]
+struct PatternDefinition {
+    parameters: Vec<Name>,
+    start: usize,
+    end: usize,
+    constants: HashMap<String, Quantity>,
+}
+
 struct Parser<'a> {
     path: &'a str,
     source: &'a str,
@@ -55,6 +69,11 @@ struct Parser<'a> {
     cursor: usize,
     constants: HashMap<String, Quantity>,
     scalar_depth: usize,
+    patterns: HashMap<String, PatternDefinition>,
+    active_patterns: Vec<String>,
+    expression_depth: usize,
+    loop_depth: usize,
+    generated_steps: usize,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -65,6 +84,9 @@ impl Parser<'_> {
             let before = self.cursor;
             let declaration = if self.at_keyword("const") {
                 self.parse_constant();
+                None
+            } else if self.at_keyword("pattern") {
+                self.parse_pattern_definition();
                 None
             } else if self.at_keyword("audio") {
                 self.parse_audio_asset().map(Declaration::AudioAsset)
@@ -1079,8 +1101,10 @@ impl Parser<'_> {
 
     fn parse_track(&mut self) -> Option<TrackDeclaration> {
         let outer = self.constants.clone();
+        let patterns = self.patterns.clone();
         let result = self.parse_track_inner();
         self.constants = outer;
+        self.patterns = patterns;
         result
     }
 
@@ -1150,6 +1174,15 @@ impl Parser<'_> {
             let before = self.cursor;
             if self.at_keyword("const") {
                 self.parse_constant();
+            } else if self.at_keyword("pattern") {
+                self.parse_pattern_definition();
+            } else if self.at_keyword("for") {
+                if let Some(expression) = self.parse_loop() {
+                    statements.push(TrackStatement::Play {
+                        span: expression.span(),
+                        expression,
+                    });
+                }
             } else if self.at_keyword("let") {
                 if let Some(statement) = self.parse_let_statement() {
                     statements.push(statement);
@@ -1256,6 +1289,20 @@ impl Parser<'_> {
     }
 
     fn parse_expression(&mut self) -> Option<Expression> {
+        if self.expression_depth >= MAX_PATTERN_DEPTH {
+            self.error_current("MCL224", "pattern nesting limit exceeded");
+            return None;
+        }
+        if (self.loop_depth > 0 || !self.active_patterns.is_empty()) && !self.charge_expansion() {
+            return None;
+        }
+        self.expression_depth += 1;
+        let result = self.parse_expression_inner();
+        self.expression_depth -= 1;
+        result
+    }
+
+    fn parse_expression_inner(&mut self) -> Option<Expression> {
         let source = self.parse_primary_expression()?;
         let start = source.span();
         let mut transforms = Vec::new();
@@ -1343,6 +1390,10 @@ impl Parser<'_> {
             "note" => self.parse_note(name.span),
             "rest" => self.parse_rest(name.span),
             "seq" => self.parse_sequence(name.span),
+            "for" if self.at(SyntaxTokenKind::Identifier) => {
+                self.parse_loop_after_keyword(name.span)
+            }
+            _ if self.at(SyntaxTokenKind::LeftParenthesis) => self.parse_pattern_call(name),
             _ => Some(Expression::Reference(name)),
         }
     }
@@ -1591,6 +1642,252 @@ impl Parser<'_> {
             items,
             span: start.cover(closing.span),
         })
+    }
+
+    fn charge_expansion(&mut self) -> bool {
+        if self.generated_steps >= MAX_GENERATED_STEPS {
+            self.error_current("MCL224", "generated expansion work limit exceeded");
+            false
+        } else {
+            self.generated_steps += 1;
+            true
+        }
+    }
+
+    // Capture the original token range, leaving CST tokens untouched. Return the closing token.
+    fn capture_body(&mut self) -> Option<(usize, usize, TextSpan)> {
+        self.expect(SyntaxTokenKind::LeftBrace, "expected '{' before body")?;
+        let start = self.cursor;
+        let mut depth = 1usize;
+        while !self.at(SyntaxTokenKind::EndOfFile) {
+            let index = self.significant_index();
+            let token = self.bump();
+            match token.kind {
+                SyntaxTokenKind::LeftBrace => depth += 1,
+                SyntaxTokenKind::RightBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((start, index, token.span));
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.error_current("MCL100", "unterminated body");
+        None
+    }
+
+    fn parse_pattern_definition(&mut self) -> Option<()> {
+        self.expect_keyword("pattern")?;
+        let name = self.expect_name("expected pattern name")?;
+        self.expect(
+            SyntaxTokenKind::LeftParenthesis,
+            "expected '(' after pattern name",
+        )?;
+        let mut parameters: Vec<Name> = Vec::new();
+        while !self.at(SyntaxTokenKind::RightParenthesis) {
+            let parameter = self.expect_name("expected scalar parameter name")?;
+            if parameters.len() >= 32
+                || parameters.iter().any(|item| item.text == parameter.text)
+                || self.constants.contains_key(&parameter.text)
+            {
+                self.error(
+                    parameter.span,
+                    "MCL225",
+                    "duplicate/shadowed parameter or more than 32 parameters",
+                );
+                return None;
+            }
+            parameters.push(parameter);
+            if !self.at(SyntaxTokenKind::Comma) {
+                break;
+            }
+            self.bump();
+        }
+        self.expect(
+            SyntaxTokenKind::RightParenthesis,
+            "expected ')' after parameters",
+        )?;
+        let (start, end, _) = self.capture_body()?;
+        if self.patterns.len() >= 256
+            || self.patterns.contains_key(&name.text)
+            || matches!(name.text.as_str(), "note" | "rest" | "seq" | "for")
+        {
+            self.error(
+                name.span,
+                "MCL225",
+                "duplicate/reserved pattern name or too many definitions",
+            );
+            return None;
+        }
+        self.patterns.insert(
+            name.text,
+            PatternDefinition {
+                parameters,
+                start,
+                end,
+                constants: self.constants.clone(),
+            },
+        );
+        Some(())
+    }
+
+    fn parse_pattern_call(&mut self, name: Name) -> Option<Expression> {
+        let Some(definition) = self.patterns.get(&name.text).cloned() else {
+            self.error(
+                name.span,
+                "MCL225",
+                format!("unknown parameterized pattern {:?}", name.text),
+            );
+            return None;
+        };
+        self.expect(
+            SyntaxTokenKind::LeftParenthesis,
+            "expected '(' after pattern name",
+        )?;
+        let mut arguments = Vec::new();
+        while !self.at(SyntaxTokenKind::RightParenthesis) {
+            if arguments.len() >= definition.parameters.len() {
+                self.error_current("MCL225", "too many pattern arguments");
+                return None;
+            }
+            arguments.push(self.parse_quantity()?.0);
+            if !self.at(SyntaxTokenKind::Comma) {
+                break;
+            }
+            self.bump();
+        }
+        let closing = self.expect(
+            SyntaxTokenKind::RightParenthesis,
+            "expected ')' after pattern arguments",
+        )?;
+        let span = name.span.cover(closing.span);
+        if arguments.len() != definition.parameters.len() {
+            self.error(span, "MCL225", "wrong number of pattern arguments");
+            return None;
+        }
+        if self.active_patterns.contains(&name.text) {
+            self.error(span, "MCL225", "recursive pattern call is not allowed");
+            return None;
+        }
+        if !self.charge_expansion() {
+            return None;
+        }
+        let return_cursor = self.cursor;
+        let caller = std::mem::replace(&mut self.constants, definition.constants);
+        for (parameter, value) in definition.parameters.iter().zip(arguments) {
+            self.constants.insert(parameter.text.clone(), value);
+        }
+        self.cursor = definition.start;
+        self.active_patterns.push(name.text);
+        let result = self.parse_expression();
+        let complete = self.significant_index() == definition.end;
+        self.active_patterns.pop();
+        self.cursor = return_cursor;
+        self.constants = caller;
+        if !complete {
+            self.error(
+                span,
+                "MCL225",
+                "pattern body must contain exactly one expression",
+            );
+            return None;
+        }
+        // The wrapper has the call-site range; children retain definition ranges.
+        Some(Expression::Sequence {
+            items: vec![result?],
+            span,
+        })
+    }
+
+    fn parse_loop(&mut self) -> Option<Expression> {
+        let start = self.expect_keyword("for")?.span;
+        self.parse_loop_after_keyword(start)
+    }
+
+    fn parse_loop_after_keyword(&mut self, start: TextSpan) -> Option<Expression> {
+        if self.expression_depth >= MAX_PATTERN_DEPTH {
+            self.error(start, "MCL224", "loop nesting limit exceeded");
+            return None;
+        }
+        self.expression_depth += 1;
+        self.loop_depth += 1;
+        let result = self.parse_loop_inner(start);
+        self.loop_depth -= 1;
+        self.expression_depth -= 1;
+        result
+    }
+
+    fn parse_loop_inner(&mut self, start: TextSpan) -> Option<Expression> {
+        let variable = self.expect_name("expected loop index name")?;
+        self.expect_keyword("in")?;
+        let (first, _) = self.parse_signed_integer()?;
+        self.expect(SyntaxTokenKind::Dot, "expected '..' in loop range")?;
+        self.expect(SyntaxTokenKind::Dot, "expected '..' in loop range")?;
+        let (last, _) = self.parse_signed_integer()?;
+        let (body_start, body_end, closing) = self.capture_body()?;
+        let span = start.cover(closing);
+        let return_cursor = self.cursor;
+        if self.constants.contains_key(&variable.text) {
+            self.error(
+                variable.span,
+                "MCL225",
+                "loop index must not shadow a scalar",
+            );
+            return None;
+        }
+        if !last
+            .checked_sub(first)
+            .is_some_and(|n| (1..=i64::from(MAX_REPEAT_COUNT)).contains(&n))
+        {
+            self.error(
+                span,
+                "MCL224",
+                format!("loop needs 1..={MAX_REPEAT_COUNT} iterations"),
+            );
+            return None;
+        }
+        let mut items = Vec::new();
+        let result = (|| {
+            for index in first..last {
+                self.cursor = body_start;
+                if !self.charge_expansion() {
+                    return None;
+                }
+                self.constants.insert(
+                    variable.text.clone(),
+                    Quantity::scalar(Rational::from_integer(index)),
+                );
+                let count_before = items.len();
+                while self.significant_index() < body_end {
+                    if !self.charge_expansion() {
+                        return None;
+                    }
+                    if self.at_keyword("play") {
+                        self.bump();
+                        items.push(self.parse_expression()?);
+                    } else if self.at_keyword("for") {
+                        items.push(self.parse_loop()?);
+                    } else {
+                        self.error_current("MCL225", "loop body accepts only play or nested for");
+                        return None;
+                    }
+                }
+                if self.significant_index() != body_end || items.len() == count_before {
+                    self.error(
+                        span,
+                        "MCL225",
+                        "loop body must contain complete nonempty statements",
+                    );
+                    return None;
+                }
+            }
+            Some(())
+        })();
+        self.cursor = return_cursor;
+        self.constants.remove(&variable.text);
+        result?;
+        Some(Expression::Sequence { items, span })
     }
 
     fn parse_constant(&mut self) -> Option<()> {
@@ -2007,6 +2304,7 @@ impl Parser<'_> {
     fn recover_top_level(&mut self) {
         while !self.at(SyntaxTokenKind::EndOfFile) {
             if self.at_keyword("const")
+                || self.at_keyword("pattern")
                 || self.at_keyword("audio")
                 || self.at_keyword("tuning")
                 || self.at_keyword("clock")
@@ -2027,6 +2325,8 @@ impl Parser<'_> {
         while !self.at(SyntaxTokenKind::EndOfFile)
             && !self.at(SyntaxTokenKind::RightBrace)
             && !self.at_keyword("const")
+            && !self.at_keyword("pattern")
+            && !self.at_keyword("for")
             && !self.at_keyword("let")
             && !self.at_keyword("play")
             && !self.at_keyword("event")

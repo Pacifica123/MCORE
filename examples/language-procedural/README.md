@@ -1,0 +1,1 @@
+L2 witness: 2000 notes, exact 31.25 beats, no external assets. `mcore check examples/language-procedural` and `mcore probe examples/language-procedural`. This is a finite score generator, not a band-limited hypertone oscillator.

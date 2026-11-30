@@ -1,0 +1,19 @@
+// Finite score-level pulse sequence, not a DSP oscillator.
+const root-hz = 440 Hz
+const speed = 1/64 beats
+const rate = 120 bpm
+
+tuning t = edo(19, period: 2, reference: root-hz)
+clock c = tempo(rate) * meter(4/4)
+instrument i = builtin.synth(harmonics: 8, attack_ms: 2 ms, release_ms: 5 ms)
+bus master = master(gain: 1/4)
+
+pattern cell(root, d) {
+    seq(note(root, duration: d), note(root + 7, duration: d))
+}
+
+track p(clock: c, tuning: t, instrument: i) -> master {
+    for n in 0..1000 {
+        play cell(n % 19, speed)
+    }
+}

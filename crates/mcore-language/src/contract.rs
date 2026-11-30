@@ -1,10 +1,20 @@
 //! Compact machine-readable language discovery. Limits are shared with compilation.
 
+pub(crate) const MAX_PATTERN_DEPTH: usize = 64;
+pub(crate) const MAX_GENERATED_STEPS: usize = 100_000;
 pub(crate) const MAX_REPEAT_COUNT: u32 = 10_000;
 pub(crate) const MAX_EVENTS_PER_TRACK: usize = 100_000;
 pub(crate) const MAX_AUTOMATION_POINTS: usize = 100_000;
 
 const ENTRIES: &[(&str, &str)] = &[
+    (
+        "pattern",
+        r#"{"name":"pattern","signature":"pattern NAME(PARAM, ...) { PATTERN }","returns":"callable pattern","contract":"Scalar arguments by value; global or track-local. No recursion. Captures scalar constants at definition; body is instantiated on call.","example":"pattern cell(root, d) { note(root, duration: d) }"}"#,
+    ),
+    (
+        "for",
+        r#"{"name":"for","signature":"for INDEX in FIRST..LAST { play PATTERN ... }","returns":"sequential pattern","contract":"Half-open integer range; 1..10000 iterations; no shadowing; nested for allowed; finite expansion.","example":"for i in 0..1000 { play cell(i % 19, 1/64 beats) }"}"#,
+    ),
     (
         "const",
         r#"{"name":"const","signature":"const NAME = SCALAR","returns":"binding","contract":"Immutable, declaration order, top-level or track-local; exact rationals.","example":"const speed = 1/64 beats"}"#,
@@ -110,7 +120,7 @@ pub fn describe_language(topic: Option<&str>) -> Option<String> {
         None => ENTRIES.iter().map(|entry| entry.1).collect(),
     };
     Some(format!(
-        r#"{{"schema_version":1,"language":"mcore-v0","limits":{{"repeat":{MAX_REPEAT_COUNT},"events_per_track":{MAX_EVENTS_PER_TRACK},"automation_points":{MAX_AUTOMATION_POINTS}}},"constructs":[{}]}}"#,
+        r#"{{"schema_version":1,"language":"mcore-v0","limits":{{"repeat":{MAX_REPEAT_COUNT},"events_per_track":{MAX_EVENTS_PER_TRACK},"automation_points":{MAX_AUTOMATION_POINTS},"pattern_depth":{MAX_PATTERN_DEPTH},"generated_steps":{MAX_GENERATED_STEPS}}},"constructs":[{}]}}"#,
         entries.join(",")
     ))
 }
