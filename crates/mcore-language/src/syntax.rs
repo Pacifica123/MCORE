@@ -193,6 +193,10 @@ pub enum Expression {
         items: Vec<Expression>,
         span: TextSpan,
     },
+    Parallel {
+        items: Vec<Expression>,
+        span: TextSpan,
+    },
     Reference(Name),
     Transformed {
         source: Box<Expression>,
@@ -210,6 +214,7 @@ impl Expression {
             Self::Note { span, .. }
             | Self::Rest { span, .. }
             | Self::Sequence { span, .. }
+            | Self::Parallel { span, .. }
             | Self::Transformed { span, .. }
             | Self::Invalid { span } => *span,
             Self::Reference(name) => name.span,
@@ -219,6 +224,25 @@ impl Expression {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Transform {
+    Transpose {
+        steps: i64,
+        span: TextSpan,
+    },
+    Invert {
+        axis: i64,
+        span: TextSpan,
+    },
+    Reverse {
+        span: TextSpan,
+    },
+    Offset {
+        amount: RationalLiteral,
+        span: TextSpan,
+    },
+    Velocity {
+        factor: RationalLiteral,
+        span: TextSpan,
+    },
     Repeat {
         count: u32,
         span: TextSpan,

@@ -8,6 +8,30 @@ pub(crate) const MAX_AUTOMATION_POINTS: usize = 100_000;
 
 const ENTRIES: &[(&str, &str)] = &[
     (
+        "par",
+        r#"{"name":"par","signature":"par(PATTERN, ...)","returns":"pattern","contract":"Simultaneous start; duration=max child durations; bounded event expansion.","example":"par(note(0, duration: 1), note(7, duration: 2))"}"#,
+    ),
+    (
+        "transpose",
+        r#"{"name":"transpose","signature":"PATTERN.transpose(STEPS)","returns":"pattern","contract":"Signed integer steps in current tuning; overflow checked.","example":"cell.transpose(7)"}"#,
+    ),
+    (
+        "invert",
+        r#"{"name":"invert","signature":"PATTERN.invert(AXIS)","returns":"pattern","contract":"Reflect degrees around AXIS: 2*AXIS-degree.","example":"cell.invert(0)"}"#,
+    ),
+    (
+        "reverse",
+        r#"{"name":"reverse","signature":"PATTERN.reverse()","returns":"pattern","contract":"Reflect event intervals within full pattern duration; gestures unchanged.","example":"cell.reverse()"}"#,
+    ),
+    (
+        "offset",
+        r#"{"name":"offset","signature":"PATTERN.offset(BEATS)","returns":"pattern","contract":"Nonnegative leading rest; increases duration.","example":"cell.offset(1/3 beats)"}"#,
+    ),
+    (
+        "velocity",
+        r#"{"name":"velocity","signature":"PATTERN.velocity(FACTOR)","returns":"pattern","contract":"Multiply velocities by 0..1.","example":"cell.velocity(3/4)"}"#,
+    ),
+    (
         "pattern",
         r#"{"name":"pattern","signature":"pattern NAME(PARAM, ...) { PATTERN }","returns":"callable pattern","contract":"Scalar arguments by value; global or track-local. No recursion. Captures scalar constants at definition; body is instantiated on call.","example":"pattern cell(root, d) { note(root, duration: d) }"}"#,
     ),

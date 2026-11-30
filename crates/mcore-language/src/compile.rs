@@ -1313,6 +1313,23 @@ impl Compiler<'_> {
                     duration: cursor,
                 })
             }
+            Expression::Parallel { items, span } => {
+                let mut result = Pattern {
+                    events: Vec::new(),
+                    duration: Rational::ZERO,
+                };
+                for item in items {
+                    let part = self.evaluate(item, bindings)?;
+                    if result.events.len().saturating_add(part.events.len()) > MAX_EVENTS_PER_TRACK
+                    {
+                        self.error(*span, "MCL207", "parallel pattern exceeds event limit");
+                        return None;
+                    }
+                    result.duration = result.duration.max(part.duration);
+                    result.events.extend(part.events);
+                }
+                Some(result)
+            }
             Expression::Reference(name) => match bindings.get(&name.text) {
                 Some(pattern) => Some(pattern.clone()),
                 None => {
@@ -1333,6 +1350,54 @@ impl Compiler<'_> {
                 let mut pattern = self.evaluate(source, bindings)?;
                 for transform in transforms {
                     pattern = match transform {
+                        Transform::Transpose { steps, span }
+                        | Transform::Invert { axis: steps, span } => {
+                            for event in &mut pattern.events {
+                                let value = if matches!(transform, Transform::Invert { .. }) {
+                                    i128::from(*steps) * 2 - i128::from(event.degree)
+                                } else {
+                                    i128::from(event.degree) + i128::from(*steps)
+                                };
+                                let Ok(degree) = i64::try_from(value) else {
+                                    self.error(*span, "MCL211", "pitch transform overflow");
+                                    return None;
+                                };
+                                event.degree = degree;
+                            }
+                            pattern
+                        }
+                        Transform::Reverse { span } => {
+                            for event in &mut pattern.events {
+                                let end = self.checked_add(event.offset, event.duration, *span)?;
+                                event.offset = self.checked_sub(pattern.duration, end, *span)?;
+                            }
+                            pattern.events.reverse();
+                            pattern.events.sort_by_key(|event| event.offset);
+                            pattern
+                        }
+                        Transform::Offset { amount, span } => {
+                            let amount = self.rational(*amount)?;
+                            if amount.is_negative() {
+                                self.error(*span, "MCL208", "offset must be nonnegative");
+                                return None;
+                            }
+                            for event in &mut pattern.events {
+                                event.offset = self.checked_add(event.offset, amount, *span)?;
+                            }
+                            pattern.duration = self.checked_add(pattern.duration, amount, *span)?;
+                            pattern
+                        }
+                        Transform::Velocity { factor, span } => {
+                            let factor = self.rational(*factor)?;
+                            if UnitValue::new(factor).is_err() {
+                                self.error(*span, "MCL209", "velocity multiplier must be in 0..=1");
+                                return None;
+                            }
+                            for event in &mut pattern.events {
+                                event.velocity = self.checked_mul(event.velocity, factor, *span)?;
+                            }
+                            pattern
+                        }
                         Transform::Repeat { count, span } => {
                             self.repeat_pattern(pattern, *count, *span)?
                         }
@@ -1427,6 +1492,16 @@ impl Compiler<'_> {
 
     fn checked_add(&mut self, left: Rational, right: Rational, span: TextSpan) -> Option<Rational> {
         match left.checked_add(right) {
+            Ok(value) => Some(value),
+            Err(error) => {
+                self.error(span, "MCL211", error.to_string());
+                None
+            }
+        }
+    }
+
+    fn checked_sub(&mut self, left: Rational, right: Rational, span: TextSpan) -> Option<Rational> {
+        match left.checked_sub(right) {
             Ok(value) => Some(value),
             Err(error) => {
                 self.error(span, "MCL211", error.to_string());

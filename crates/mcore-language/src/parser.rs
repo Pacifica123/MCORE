@@ -1349,11 +1349,62 @@ impl Parser<'_> {
                         span: method.span.cover(closing.span),
                     });
                 }
+                "transpose" | "invert" => {
+                    let (value, _) = self.parse_signed_integer()?;
+                    end = self
+                        .expect(
+                            SyntaxTokenKind::RightParenthesis,
+                            "expected ')' after transform",
+                        )?
+                        .span;
+                    let span = method.span.cover(end);
+                    transforms.push(if method.text == "transpose" {
+                        Transform::Transpose { steps: value, span }
+                    } else {
+                        Transform::Invert { axis: value, span }
+                    });
+                }
+                "reverse" => {
+                    end = self
+                        .expect(
+                            SyntaxTokenKind::RightParenthesis,
+                            "expected ')' after reverse",
+                        )?
+                        .span;
+                    transforms.push(Transform::Reverse {
+                        span: method.span.cover(end),
+                    });
+                }
+                "offset" | "velocity" => {
+                    let value = if method.text == "offset" {
+                        self.parse_as(Dimension::BEATS, 1, true)?
+                    } else {
+                        self.parse_rational()?
+                    };
+                    end = self
+                        .expect(
+                            SyntaxTokenKind::RightParenthesis,
+                            "expected ')' after transform",
+                        )?
+                        .span;
+                    let span = method.span.cover(end);
+                    transforms.push(if method.text == "offset" {
+                        Transform::Offset {
+                            amount: value,
+                            span,
+                        }
+                    } else {
+                        Transform::Velocity {
+                            factor: value,
+                            span,
+                        }
+                    });
+                }
                 unknown => {
                     self.error(
                         method.span,
                         "MCL103",
-                        format!("unknown transform {unknown:?}; v0 supports repeat and stretch"),
+                        format!("unknown transform {unknown:?}; use mcore describe for supported transforms"),
                     );
                     self.recover_until(&[SyntaxTokenKind::RightParenthesis]);
                     if self.at(SyntaxTokenKind::RightParenthesis) {
@@ -1389,7 +1440,8 @@ impl Parser<'_> {
         match name.text.as_str() {
             "note" => self.parse_note(name.span),
             "rest" => self.parse_rest(name.span),
-            "seq" => self.parse_sequence(name.span),
+            "seq" => self.parse_sequence(name.span, false),
+            "par" => self.parse_sequence(name.span, true),
             "for" if self.at(SyntaxTokenKind::Identifier) => {
                 self.parse_loop_after_keyword(name.span)
             }
@@ -1620,7 +1672,7 @@ impl Parser<'_> {
         })
     }
 
-    fn parse_sequence(&mut self, start: TextSpan) -> Option<Expression> {
+    fn parse_sequence(&mut self, start: TextSpan, parallel: bool) -> Option<Expression> {
         self.expect(SyntaxTokenKind::LeftParenthesis, "expected '(' after seq")?;
         let mut items = Vec::new();
         while !self.at(SyntaxTokenKind::RightParenthesis) && !self.at(SyntaxTokenKind::EndOfFile) {
@@ -1638,9 +1690,16 @@ impl Parser<'_> {
             }
         }
         let closing = self.expect(SyntaxTokenKind::RightParenthesis, "expected ')' after seq")?;
-        Some(Expression::Sequence {
-            items,
-            span: start.cover(closing.span),
+        Some(if parallel {
+            Expression::Parallel {
+                items,
+                span: start.cover(closing.span),
+            }
+        } else {
+            Expression::Sequence {
+                items,
+                span: start.cover(closing.span),
+            }
         })
     }
 
@@ -1711,7 +1770,7 @@ impl Parser<'_> {
         let (start, end, _) = self.capture_body()?;
         if self.patterns.len() >= 256
             || self.patterns.contains_key(&name.text)
-            || matches!(name.text.as_str(), "note" | "rest" | "seq" | "for")
+            || matches!(name.text.as_str(), "note" | "rest" | "seq" | "par" | "for")
         {
             self.error(
                 name.span,
