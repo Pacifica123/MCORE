@@ -13,4 +13,6 @@ mod pulse;
 mod sine;
 
 pub use headless::{HeadlessBackend, HeadlessError, HeadlessReport};
-pub use sine::{EngineConfigError, ProcessError, ProcessReport, SineEngine, SnapshotSwapError};
+pub use sine::{
+    EngineConfigError, PreparedReset, ProcessError, ProcessReport, SineEngine, SnapshotSwapError,
+};

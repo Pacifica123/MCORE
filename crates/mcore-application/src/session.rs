@@ -88,6 +88,8 @@ pub struct EditingSession {
     manifest: String,
     revision: u64,
     valid: Option<(u64, LoadedProject)>,
+    valid_sidecars: SourceBuffers,
+    audio: Option<u64>,
     checked: Option<u64>,
     diagnostics: Vec<Diagnostic>,
     resolved: Vec<SourceSegment>,
@@ -334,6 +336,8 @@ impl EditingSession {
             manifest,
             revision: 0,
             valid: None,
+            valid_sidecars: BTreeMap::new(),
+            audio: None,
             checked: None,
             diagnostics: Vec::new(),
             resolved: Vec::new(),
@@ -370,7 +374,28 @@ impl EditingSession {
         &self.resolved
     }
     pub fn audio_revision(&self) -> Option<u64> {
-        None
+        self.audio
+    }
+    /// Called by the owning controller only after observing a rendered block.
+    pub fn set_audio_revision(&mut self, revision: Option<u64>) {
+        self.audio = revision.filter(|r| *r <= self.revision);
+    }
+    pub fn valid_sidecars(&self) -> &SourceBuffers {
+        &self.valid_sidecars
+    }
+    fn capture_sidecars(&mut self) {
+        self.valid_sidecars = [
+            "plugins.mcore",
+            "spatial.mcore",
+            "view3d.mcore",
+            "assertions.mcore",
+        ]
+        .into_iter()
+        .filter_map(|name| {
+            let path = self.root.join(name);
+            self.draft.get(&path).map(|text| (path, text.clone()))
+        })
+        .collect();
     }
     pub fn saved_revision(&self) -> Option<u64> {
         (!self.is_dirty()).then_some(self.revision)
@@ -408,6 +433,7 @@ impl EditingSession {
         match result.result {
             Ok(project) => {
                 self.valid = Some((result.revision, project));
+                self.capture_sidecars();
                 self.diagnostics.clear();
             }
             Err(diagnostics) => self.diagnostics = diagnostics,
@@ -486,6 +512,33 @@ impl EditingSession {
         *next.get_mut(&path).ok_or("unknown or read-only source")? = text;
         self.commit_group(next, Some((path, group)))
     }
+    /// Append a DSL declaration to the entry buffer with validation before commit.
+    /// Used for new tracks, buses and sends; no parser bypass or flattened document.
+    pub fn append_declaration(&mut self, revision: u64, declaration: &str) -> Result<()> {
+        self.expect(revision)?;
+        if self.valid().map(|v| v.0) != Some(revision) || !self.conflicts().is_empty() {
+            return Err("current valid draft and conflict-free sources required".into());
+        }
+        let mut next = self.draft.clone();
+        let entry = next.get_mut(&self.entry).ok_or("entry not in session")?;
+        entry.push('\n');
+        entry.push_str(declaration);
+        entry.push('\n');
+        Self::check_size(&next)?;
+        let project = validate(&self.root, &next).map_err(|ds| {
+            ds.iter()
+                .map(Diagnostic::render)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
+        self.commit(next)?;
+        self.resolved = project.sources().to_vec();
+        self.valid = Some((self.revision, project));
+        self.capture_sidecars();
+        self.checked = Some(self.revision);
+        self.diagnostics.clear();
+        Ok(())
+    }
     /// Validated structural edits reuse the existing CST command implementation.
     pub fn structural(&mut self, revision: u64, command: ApplicationCommand) -> Result<()> {
         self.structural_many(revision, vec![command])
@@ -519,6 +572,7 @@ impl EditingSession {
         self.commit(next)?;
         self.resolved = validated.sources().to_vec();
         self.valid = Some((self.revision, validated));
+        self.capture_sidecars();
         self.checked = Some(self.revision);
         self.diagnostics.clear();
         Ok(())

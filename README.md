@@ -559,3 +559,7 @@ cargo run --locked -p mcore-desktop -- examples/language-modules
 ```
 
 Native Linux musical code IDE, not the legacy browser editor. For setup, session semantics, qualification and current limitations see [Desktop Batch I](docs/desktop-batch-i.md). Playback/transport belongs to Batch II.
+
+### Desktop workstation (Batch II)
+
+`cargo run --locked -p mcore-desktop -- examples/language-modules` opens the native editor with Transport, Timeline, Piano Roll and Mixer panels. Playback uses the existing native backends; explicit Apply and Seek reset DSP history. See [Desktop Batch II](docs/desktop-batch-ii.md) for workflow, limits and qualification.

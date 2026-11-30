@@ -407,6 +407,11 @@ impl PreparedPluginGraph {
         Self { nodes: Vec::new() }
     }
 
+    /// Transient desktop audition bypass: omit named nodes from the prepared chain.
+    pub fn without_names(mut self, disabled: &std::collections::BTreeSet<String>) -> Self {
+        self.nodes.retain(|node| !disabled.contains(node.name()));
+        self
+    }
     pub fn nodes(&self) -> &[PreparedPluginNode] {
         &self.nodes
     }
@@ -479,7 +484,15 @@ pub fn load_and_prepare(project_root: &Path) -> Result<PreparedPluginGraph, Plug
             });
         }
     };
-    let manifest = PluginManifest::parse(&source)?;
+    prepare_source(project_root, &source)
+}
+
+/// Prepare the validated editor-side manifest without writing it to disk.
+pub fn prepare_source(
+    project_root: &Path,
+    source: &str,
+) -> Result<PreparedPluginGraph, PluginManifestError> {
+    let manifest = PluginManifest::parse(source)?;
     let canonical_root =
         fs::canonicalize(project_root).map_err(|error| PluginManifestError::Io {
             path: project_root.to_path_buf(),

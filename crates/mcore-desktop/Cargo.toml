@@ -7,7 +7,17 @@ repository.workspace = true
 description = "Native MCORE musical code workstation"
 publish = false
 
+[features]
+jack-backend = ["mcore-audio/jack-backend"]
+
 [dependencies]
+mcore-audio = { path = "../mcore-audio" }
+mcore-engine = { path = "../mcore-engine" }
+mcore-scheduler = { path = "../mcore-scheduler" }
+mcore-render = { path = "../mcore-render" }
+mcore-plugin = { path = "../mcore-plugin" }
+mcore-spatial = { path = "../mcore-spatial" }
+mcore-assets = { path = "../mcore-assets" }
 mcore-application = { path = "../mcore-application" }
 mcore-language = { path = "../mcore-language" }
 mcore-project = { path = "../mcore-project" }

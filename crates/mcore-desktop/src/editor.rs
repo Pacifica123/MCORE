@@ -1,3 +1,8 @@
+use super::{
+    mixer::Mixer,
+    score::{Action, Piano, Timeline},
+    transport::Transport,
+};
 use eframe::egui::{self, Color32, Key, Modifiers, RichText, TextEdit, TextStyle};
 use mcore_application::{ApplicationCommand, EditingSession, SourceBuffers, ValidationResult};
 use mcore_language::{
@@ -34,6 +39,10 @@ impl EditorCache {
 
 pub struct Ide {
     session: Option<EditingSession>,
+    transport: Transport,
+    piano: Piano,
+    timeline: Timeline,
+    mixer: Mixer,
     pub recent: Vec<PathBuf>,
     pub message: String,
     tabs: Vec<PathBuf>,
@@ -66,6 +75,10 @@ impl Ide {
     pub fn new(recent: Vec<PathBuf>) -> Self {
         Self {
             session: None,
+            transport: Transport::default(),
+            piano: Piano::default(),
+            timeline: Timeline::default(),
+            mixer: Mixer::default(),
             recent,
             message: "Open a project folder containing mcore.toml".into(),
             tabs: Vec::new(),
@@ -110,9 +123,10 @@ impl Ide {
             "invalid"
         };
         format!(
-            "draft r{} {state} | valid {} | audio — | saved {} | {} conflict(s)",
+            "draft r{} {state} | valid {} | audio {} | saved {} | {} conflict(s)",
             s.revision(),
             s.valid().map_or("—".into(), |v| format!("r{}", v.0)),
+            s.audio_revision().map_or("—".into(), |r| format!("r{r}")),
             s.saved_revision()
                 .map_or("mixed/dirty".into(), |v| format!("r{v}")),
             self.conflicts.len()
@@ -155,6 +169,10 @@ impl Ide {
                 self.last_typing = None;
                 self.confirm_reload = false;
                 self.conflicts.clear();
+                self.transport.project_changed();
+                self.piano = Piano::default();
+                self.timeline = Timeline::default();
+                self.mixer = Mixer::default();
                 self.session = Some(session);
                 self.rebuild_symbols();
                 self.message = "Project opened; unsaved edits are recovered automatically".into();
@@ -354,7 +372,78 @@ impl Ide {
         if self.validate_at.is_some() {
             ctx.request_repaint_after(DEBOUNCE);
         }
+        self.transport.tick(self.session.as_mut(), ctx);
         ctx.request_repaint_after(Duration::from_secs(2));
+    }
+    pub fn transport_toolbar(&mut self, ui: &mut egui::Ui) {
+        self.transport.toolbar(ui, self.session.as_ref());
+    }
+    pub fn transport_panel(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| self.transport.panel(ui, self.session.as_ref()));
+    }
+    pub fn timeline_panel(&mut self, ui: &mut egui::Ui) {
+        if let Some(session) = &self.session {
+            self.timeline
+                .ui(ui, session, &mut self.transport, &mut self.piano);
+        } else {
+            ui.label("No project");
+        }
+    }
+    pub fn piano_panel(&mut self, ui: &mut egui::Ui) {
+        let action = if let Some(session) = &self.session {
+            self.piano.ui(ui, session)
+        } else {
+            ui.label("No project");
+            None
+        };
+        self.workstation_action(action);
+    }
+    pub fn mixer_panel(&mut self, ui: &mut egui::Ui) {
+        let action = if let Some(session) = &self.session {
+            self.mixer.ui(ui, session, &mut self.transport)
+        } else {
+            ui.label("No project");
+            None
+        };
+        self.workstation_action(action);
+    }
+    fn workstation_action(&mut self, action: Option<Action>) {
+        let Some(action) = action else {
+            return;
+        };
+        if let Action::Source(id) = &action {
+            if id.ends_with(".mcore") {
+                if let Some(path) = self.session.as_ref().map(|s| s.root().join(id)) {
+                    self.select(path, None);
+                }
+            } else {
+                let name = super::score::local(id);
+                if let Some((path, span)) = self
+                    .global_symbols
+                    .iter()
+                    .find(|(_, symbol)| symbol.name == name)
+                    .map(|(p, s)| (p.clone(), s.span))
+                {
+                    self.select(path, Some(span));
+                }
+            }
+            return;
+        }
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let result = match action {
+            Action::Commands(revision, commands) => session.structural_many(revision, commands),
+            Action::Append(revision, source) => session.append_declaration(revision, &source),
+            Action::Source(_) => unreachable!(),
+        };
+        self.last_typing = None;
+        self.message = match result {
+            Ok(()) => "Structural transaction committed".into(),
+            Err(e) => format!("Edit rejected: {e}"),
+        };
+        self.folded.clear();
+        self.rebuild_symbols();
     }
     pub fn project(&mut self, ui: &mut egui::Ui) {
         let Some(session) = &self.session else {

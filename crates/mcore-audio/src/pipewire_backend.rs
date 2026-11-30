@@ -7,8 +7,12 @@ use std::env;
 use std::io::Write;
 use std::mem::{size_of, size_of_val};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 pub(crate) struct PipeWireBackend {
@@ -56,13 +60,15 @@ impl OutputBackend for PipeWireBackend {
                 action: "cannot start PipeWire player",
                 source,
             })?;
-        let mut input = child
-            .stdin
-            .take()
-            .ok_or_else(|| AudioError::BackendFailed {
+        let Some(mut input) = child.stdin.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(AudioError::BackendFailed {
                 backend: BackendKind::PipeWire,
-                reason: "pw-cat did not expose its standard input".to_owned(),
-            })?;
+                reason: "pw-cat did not expose its standard input".into(),
+            });
+        };
+        let mut child = PlayerGuard::new(child, stop.clone());
 
         let counters = Arc::new(RealtimeCounters::default());
         let sample_count = self
@@ -94,8 +100,9 @@ impl OutputBackend for PipeWireBackend {
             counters.record_block(report);
             encode_f32(&interleaved, &mut encoded);
             if let Err(source) = input.write_all(&encoded) {
-                drop(input);
-                let _ = child.wait();
+                if stop.is_stop_requested() {
+                    break;
+                }
                 return Err(AudioError::Io {
                     action: "PipeWire stream stopped while writing audio",
                     source,
@@ -114,7 +121,7 @@ impl OutputBackend for PipeWireBackend {
             action: "cannot wait for PipeWire player",
             source,
         })?;
-        if !status.success() {
+        if !status.success() && !stop.is_stop_requested() {
             return Err(AudioError::BackendFailed {
                 backend: BackendKind::PipeWire,
                 reason: format!("pw-cat exited with {status}"),
@@ -128,6 +135,60 @@ impl OutputBackend for PipeWireBackend {
             stopped: stop.is_stop_requested(),
             captured,
         })
+    }
+}
+
+// PipeWire writes can block if the server stalls. A non-realtime watchdog
+// kills the external player on stop, releasing the pipe and allowing join.
+struct PlayerGuard {
+    child: Arc<Mutex<Child>>,
+    done: Arc<AtomicBool>,
+    watcher: Option<JoinHandle<()>>,
+}
+impl PlayerGuard {
+    fn new(child: Child, stop: StopToken) -> Self {
+        let child = Arc::new(Mutex::new(child));
+        let done = Arc::new(AtomicBool::new(false));
+        let (c, d) = (child.clone(), done.clone());
+        let watcher = thread::spawn(move || {
+            while !d.load(Ordering::Acquire) {
+                if stop.is_stop_requested() {
+                    if let Ok(mut child) = c.lock() {
+                        let _ = child.kill();
+                    }
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+        Self {
+            child,
+            done,
+            watcher: Some(watcher),
+        }
+    }
+    fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        loop {
+            if let Some(status) = self.child.lock().expect("player mutex").try_wait()? {
+                self.done.store(true, Ordering::Release);
+                return Ok(status);
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+impl Drop for PlayerGuard {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Release);
+        if let Ok(mut c) = self.child.lock() {
+            if !matches!(c.try_wait(), Ok(Some(_))) {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+        if let Some(w) = self.watcher.take() {
+            let _ = w.join();
+        }
     }
 }
 

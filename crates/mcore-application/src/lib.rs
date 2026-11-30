@@ -10,7 +10,8 @@ mod session;
 pub use session::{EditingSession, SourceBuffers, ValidationInput, ValidationResult};
 
 use mcore_domain::{
-    ArrangementTransitionKind, BusKind, EventOrigin, Pitch, ProjectDocument, Rational, UnitValue,
+    ArrangementTransitionKind, BipolarValue, BusKind, EventOrigin, Pitch, ProjectDocument,
+    Rational, UnitValue,
 };
 use mcore_language::{
     Declaration, Diagnostic, Expression, SyntaxTree, TextSpan, TrackStatement, compile, parse,
@@ -28,6 +29,42 @@ static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ApplicationCommand {
+    AddEvent {
+        track_id: String,
+        position: Rational,
+        duration: Rational,
+        degree: i64,
+        velocity: Rational,
+        pan: Rational,
+        source_event: Option<String>,
+        performance: mcore_domain::PerformanceGesture,
+    },
+    SetBusPan {
+        bus_id: String,
+        pan: Rational,
+    },
+    SetBusOutput {
+        bus_id: String,
+        output: String,
+    },
+    SetTrackOutput {
+        track_id: String,
+        output: String,
+    },
+    SetSendGain {
+        send_id: String,
+        gain: Rational,
+    },
+    SetSendDestination {
+        send_id: String,
+        destination: String,
+    },
+    SetAutomationPoint {
+        lane_id: String,
+        index: usize,
+        position: Rational,
+        value: Rational,
+    },
     SetBusGain {
         bus_id: String,
         gain: Rational,
@@ -309,6 +346,125 @@ impl Application {
             });
         }
         match command {
+            ApplicationCommand::AddEvent {
+                track_id,
+                position,
+                duration,
+                degree,
+                velocity,
+                pan,
+                source_event,
+                performance,
+            } => {
+                if position.is_negative()
+                    || !duration.is_positive()
+                    || UnitValue::new(velocity).is_err()
+                    || BipolarValue::new(pan).is_err()
+                    || !performance.valid()
+                {
+                    return Err(ApplicationError::InvalidValue(
+                        "invalid note geometry or level".into(),
+                    ));
+                }
+                let source = self.source_with_added_event(
+                    &track_id,
+                    position,
+                    duration,
+                    degree,
+                    velocity,
+                    pan,
+                    source_event.as_deref(),
+                    performance,
+                )?;
+                self.commit_source(source)?;
+                Ok(self.changed_result(None))
+            }
+            ApplicationCommand::SetBusPan { bus_id, pan } => {
+                if BipolarValue::new(pan).is_err() {
+                    return Err(ApplicationError::InvalidValue(
+                        "bus pan must be in -1..=1".into(),
+                    ));
+                }
+                let bus = self.bus_declaration(&bus_id)?;
+                let source = self.scalar_field(bus.span, bus.pan.map(|l| l.span), "pan", pan)?;
+                self.commit_source(source)?;
+                Ok(self.changed_result(None))
+            }
+            ApplicationCommand::SetBusOutput { bus_id, output } => {
+                let bus = self.bus_declaration(&bus_id)?;
+                let span = bus
+                    .output
+                    .as_ref()
+                    .ok_or_else(|| ApplicationError::NotEditable(bus_id.clone()))?
+                    .span;
+                let source = self.replace_bus_name(span, &output)?;
+                self.commit_source(source)?;
+                Ok(self.changed_result(None))
+            }
+            ApplicationCommand::SetTrackOutput { track_id, output } => {
+                let track = self.track_declaration(&track_id)?;
+                let source = self.replace_bus_name(track.output.span, &output)?;
+                self.commit_source(source)?;
+                Ok(self.changed_result(None))
+            }
+            ApplicationCommand::SetSendGain { send_id, gain } => {
+                if UnitValue::new(gain).is_err() {
+                    return Err(ApplicationError::InvalidValue(
+                        "send gain must be in 0..=1".into(),
+                    ));
+                }
+                let send = self.send_declaration(&send_id)?;
+                let source =
+                    self.scalar_field(send.span, send.gain.map(|l| l.span), "gain", gain)?;
+                self.commit_source(source)?;
+                Ok(self.changed_result(None))
+            }
+            ApplicationCommand::SetSendDestination {
+                send_id,
+                destination,
+            } => {
+                let send = self.send_declaration(&send_id)?;
+                let source = self.replace_bus_name(send.destination.span, &destination)?;
+                self.commit_source(source)?;
+                Ok(self.changed_result(None))
+            }
+            ApplicationCommand::SetAutomationPoint {
+                lane_id,
+                index,
+                position,
+                value,
+            } => {
+                // One contiguous point replacement, never a rewrite of the lane.
+                let lane = self
+                    .syntax
+                    .declarations()
+                    .iter()
+                    .find_map(|d| match d {
+                        Declaration::Automation(a)
+                            if a.name.text == strip_namespace(&lane_id, "automation:") =>
+                        {
+                            Some(a)
+                        }
+                        _ => None,
+                    })
+                    .ok_or_else(|| ApplicationError::MissingEntity(lane_id.clone()))?;
+                let point = lane
+                    .points
+                    .get(index)
+                    .ok_or_else(|| ApplicationError::MissingEntity(lane_id.clone()))?;
+                // Preserve comments and whitespace between the two expressions.
+                let span = TextSpan::new(point.position.span.start, point.value.span.end);
+                let between = &self.source[point.position.span.end..point.value.span.start];
+                let replacement = format!(
+                    "{}{}{}",
+                    rational_source(position),
+                    between,
+                    rational_source(value)
+                );
+                let source = replace_span(&self.source, span, &replacement)?;
+                self.commit_source(source)?;
+                Ok(self.changed_result(None))
+            }
             ApplicationCommand::SetBusGain { bus_id, gain } => {
                 if UnitValue::new(gain).is_err() {
                     return Err(ApplicationError::InvalidValue(
@@ -355,9 +511,9 @@ impl Application {
                 Ok(self.changed_result(None))
             }
             ApplicationCommand::SetEventPan { event_id, pan } => {
-                if UnitValue::new(pan).is_err() {
+                if BipolarValue::new(pan).is_err() {
                     return Err(ApplicationError::InvalidValue(
-                        "event pan must be in the exact range 0..=1".to_owned(),
+                        "event pan must be in the exact range -1..=1".to_owned(),
                     ));
                 }
                 let source = self.source_with_event_pan(&event_id, pan)?;
@@ -389,47 +545,163 @@ impl Application {
         }
     }
 
+    fn bus_declaration(
+        &self,
+        id: &str,
+    ) -> Result<&mcore_language::BusDeclaration, ApplicationError> {
+        self.syntax
+            .declarations()
+            .iter()
+            .find_map(|d| match d {
+                Declaration::Bus(b) if b.name.text == strip_namespace(id, "bus:") => Some(b),
+                _ => None,
+            })
+            .ok_or_else(|| ApplicationError::MissingEntity(id.into()))
+    }
+    fn track_declaration(
+        &self,
+        id: &str,
+    ) -> Result<&mcore_language::TrackDeclaration, ApplicationError> {
+        self.syntax
+            .declarations()
+            .iter()
+            .find_map(|d| match d {
+                Declaration::Track(t) if t.name.text == strip_namespace(id, "track:") => Some(t),
+                _ => None,
+            })
+            .ok_or_else(|| ApplicationError::MissingEntity(id.into()))
+    }
+    fn send_declaration(
+        &self,
+        id: &str,
+    ) -> Result<&mcore_language::SendDeclaration, ApplicationError> {
+        self.syntax
+            .declarations()
+            .iter()
+            .find_map(|d| match d {
+                Declaration::Send(s) if s.name.text == strip_namespace(id, "send:") => Some(s),
+                _ => None,
+            })
+            .ok_or_else(|| ApplicationError::MissingEntity(id.into()))
+    }
+    fn replace_bus_name(&self, span: TextSpan, output: &str) -> Result<String, ApplicationError> {
+        let bus = self.bus_declaration(output)?;
+        replace_span(&self.source, span, &bus.name.text)
+    }
+    fn scalar_field(
+        &self,
+        declaration: TextSpan,
+        existing: Option<TextSpan>,
+        field: &str,
+        value: Rational,
+    ) -> Result<String, ApplicationError> {
+        let replacement = rational_source(value);
+        if let Some(span) = existing {
+            return replace_span(&self.source, span, &replacement);
+        }
+        let closing = declaration
+            .end
+            .checked_sub(1)
+            .ok_or_else(|| ApplicationError::InvalidSource("missing closing parenthesis".into()))?;
+        if self.source.as_bytes().get(closing) != Some(&b')') {
+            return Err(ApplicationError::InvalidSource(
+                "missing closing parenthesis".into(),
+            ));
+        }
+        // Last significant token before ')' handles trailing commas and comments.
+        let previous = self.syntax.tokens().iter().rev().find(|t| {
+            t.span.start >= declaration.start && t.span.end <= closing && !t.kind.is_trivia()
+        });
+        let prefix = match previous.map(|t| t.kind) {
+            Some(
+                mcore_language::SyntaxTokenKind::Comma
+                | mcore_language::SyntaxTokenKind::LeftParenthesis,
+            ) => "",
+            _ => ", ",
+        };
+        replace_span(
+            &self.source,
+            TextSpan::empty(closing),
+            &format!("{prefix}{field}: {replacement}"),
+        )
+    }
     fn source_with_bus_gain(
         &self,
         bus_id: &str,
         gain: Rational,
     ) -> Result<String, ApplicationError> {
-        let name = bus_id.strip_prefix("bus:").unwrap_or(bus_id);
-        let declaration = self.syntax.declarations().iter().find_map(|item| {
-            if let Declaration::Bus(bus) = item {
-                (bus.name.text == name).then_some(bus)
-            } else {
-                None
-            }
-        });
-        let bus = declaration.ok_or_else(|| ApplicationError::MissingEntity(bus_id.to_owned()))?;
-        let replacement = rational_source(gain);
-        if let Some(literal) = bus.gain {
-            return replace_span(&self.source, literal.span, &replacement);
-        }
-        let closing = bus.span.end.checked_sub(1).ok_or_else(|| {
-            ApplicationError::InvalidSource("bus declaration has no closing parenthesis".to_owned())
-        })?;
-        if self.source.as_bytes().get(closing) != Some(&b')') {
-            return Err(ApplicationError::InvalidSource(
-                "bus declaration span does not end at ')'".to_owned(),
+        let bus = self.bus_declaration(bus_id)?;
+        self.scalar_field(bus.span, bus.gain.map(|l| l.span), "gain", gain)
+    }
+    fn source_with_added_event(
+        &self,
+        track_id: &str,
+        position: Rational,
+        duration: Rational,
+        degree: i64,
+        velocity: Rational,
+        pan: Rational,
+        source_event: Option<&str>,
+        performance: mcore_domain::PerformanceGesture,
+    ) -> Result<String, ApplicationError> {
+        let track = self.track_declaration(track_id)?;
+        let domain = self
+            .document
+            .tracks
+            .iter()
+            .find(|t| t.id().as_str() == track_id)
+            .ok_or_else(|| ApplicationError::MissingEntity(track_id.into()))?;
+        if domain.notes().len() >= 100_000 {
+            return Err(ApplicationError::InvalidValue(
+                "track event limit reached".into(),
             ));
         }
-        let opening = self.source[bus.span.start..closing]
-            .rfind('(')
-            .map(|offset| bus.span.start + offset)
-            .ok_or_else(|| {
-                ApplicationError::InvalidSource("bus declaration has no '('".to_owned())
-            })?;
-        let prefix = if self.source[opening + 1..closing].trim().is_empty() {
-            ""
+        let existing: std::collections::HashSet<_> =
+            domain.notes().iter().map(|n| n.id().as_str()).collect();
+        let (name, id) = (0..100_000)
+            .find_map(|i| {
+                let name = format!("gui-{i:05}");
+                let id = format!("event:{}.{}", track.name.text, name);
+                (!existing.contains(id.as_str())).then_some((name, id))
+            })
+            .ok_or(ApplicationError::MaterializationNameExhausted)?;
+        // New authored events use their own stable ID as provenance. Copies retain source ID.
+        let provenance = source_event.unwrap_or(&id);
+        mcore_domain::EventId::parse(provenance)
+            .map_err(|e| ApplicationError::InvalidValue(e.to_string()))?;
+        let closing = track.span.end - 1;
+        if self.source.as_bytes().get(closing) != Some(&b'}') {
+            return Err(ApplicationError::InvalidSource(
+                "missing closing track brace".into(),
+            ));
+        }
+        let articulation = if performance.articulation == mcore_domain::Articulation::Normal {
+            String::new()
         } else {
-            ", "
+            format!(", articulation: {}", performance.articulation.as_str())
+        };
+        let pressure = if performance.pressure_start == 100 && performance.pressure_end == 100 {
+            String::new()
+        } else {
+            format!(
+                ", pressure_start: {}, pressure_end: {}",
+                performance.pressure_start, performance.pressure_end
+            )
         };
         replace_span(
             &self.source,
             TextSpan::empty(closing),
-            &format!("{prefix}gain: {replacement}"),
+            &format!(
+                "\n    event {name} at {} from {} = note({degree}, duration: {}, velocity: {}, pan: {}{}{}{})\n",
+                rational_source(position),
+                quoted(provenance),
+                rational_source(duration),
+                rational_source(velocity),
+                rational_source(pan),
+                articulation,
+                pressure,
+                performance_source(performance)
+            ),
         )
     }
 
@@ -503,7 +775,8 @@ impl Application {
             .explicit_event(event_id)
             .ok_or_else(|| ApplicationError::NotEditable(event_id.to_owned()))?;
         let Expression::Note {
-            velocity: Some(literal),
+            velocity: literal,
+            span,
             ..
         } = expression
         else {
@@ -511,7 +784,7 @@ impl Application {
                 "materialized note has no explicit velocity literal".to_owned(),
             ));
         };
-        replace_span(&self.source, literal.span, &rational_source(velocity))
+        self.scalar_field(*span, literal.map(|l| l.span), "velocity", velocity)
     }
 
     fn source_with_event_pan(
@@ -523,14 +796,14 @@ impl Application {
             .explicit_event(event_id)
             .ok_or_else(|| ApplicationError::NotEditable(event_id.to_owned()))?;
         let Expression::Note {
-            pan: Some(literal), ..
+            pan: literal, span, ..
         } = expression
         else {
             return Err(ApplicationError::InvalidSource(
                 "materialized note has no explicit pan literal".to_owned(),
             ));
         };
-        replace_span(&self.source, literal.span, &rational_source(pan))
+        self.scalar_field(*span, literal.map(|l| l.span), "pan", pan)
     }
 
     fn source_without_event(&self, event_id: &str) -> Result<String, ApplicationError> {

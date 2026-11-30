@@ -19,6 +19,7 @@ pub use reload::{
 };
 pub use renderer::{
     PlaybackMode, RealtimeRenderer, RenderBlockReport, RenderState, RendererConfigError,
+    TransportControl,
 };
 
 #[cfg(feature = "jack-backend")]

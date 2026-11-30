@@ -1,5 +1,8 @@
-//! Native Linux shell; no HTTP server, WebView or audio backend in Batch I.
+//! Native Linux shell; no HTTP server or WebView.
 mod editor;
+mod mixer;
+mod score;
+mod transport;
 use editor::Ide;
 use eframe::egui;
 use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
@@ -16,6 +19,10 @@ enum Panel {
     Outline,
     Help,
     Score,
+    Timeline,
+    PianoRoll,
+    Mixer,
+    Transport,
 }
 
 impl Panel {
@@ -27,22 +34,28 @@ impl Panel {
             Self::Outline => "Outline",
             Self::Help => "Language",
             Self::Score => "Score",
+            Self::Timeline => "Timeline",
+            Self::PianoRoll => "Piano Roll",
+            Self::Mixer => "Mixer",
+            Self::Transport => "Transport / Export",
         }
     }
 }
 
 fn default_dock() -> DockState<Panel> {
-    let mut dock = DockState::new(vec![Panel::Code]);
+    let mut dock = DockState::new(vec![Panel::Code, Panel::PianoRoll, Panel::Timeline]);
     let [code, _] = dock.main_surface_mut().split_left(
         NodeIndex::root(),
         0.22,
         vec![Panel::Project, Panel::Outline],
     );
-    let [code, _] =
-        dock.main_surface_mut()
-            .split_below(code, 0.28, vec![Panel::Problems, Panel::Score]);
+    let [code, _] = dock.main_surface_mut().split_below(
+        code,
+        0.28,
+        vec![Panel::Problems, Panel::Score, Panel::Transport],
+    );
     dock.main_surface_mut()
-        .split_right(code, 0.25, vec![Panel::Help]);
+        .split_right(code, 0.25, vec![Panel::Mixer, Panel::Help]);
     dock
 }
 
@@ -60,7 +73,7 @@ impl Desktop {
         cc.egui_ctx.set_visuals(visuals);
         let dock = cc
             .storage
-            .and_then(|s| eframe::get_value(s, "desktop-layout-v1"))
+            .and_then(|s| eframe::get_value(s, "desktop-layout-v2"))
             .unwrap_or_else(default_dock);
         let recent = cc
             .storage
@@ -88,6 +101,10 @@ impl TabViewer for Viewer<'_> {
             Panel::Outline => self.0.outline(ui),
             Panel::Help => self.0.help(ui),
             Panel::Score => self.0.score(ui),
+            Panel::Timeline => self.0.timeline_panel(ui),
+            Panel::PianoRoll => self.0.piano_panel(ui),
+            Panel::Mixer => self.0.mixer_panel(ui),
+            Panel::Transport => self.0.transport_panel(ui),
         }
     }
     fn scroll_bars(&self, _tab: &Panel) -> [bool; 2] {
@@ -174,6 +191,10 @@ impl eframe::App for Desktop {
                         Panel::Problems,
                         Panel::Help,
                         Panel::Score,
+                        Panel::Timeline,
+                        Panel::PianoRoll,
+                        Panel::Mixer,
+                        Panel::Transport,
                     ] {
                         if ui.button(panel.title()).clicked() {
                             show = Some(panel);
@@ -193,11 +214,10 @@ impl eframe::App for Desktop {
                 });
                 ui.separator();
                 ui.label(self.ide.title());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label("Transport: D3 · offline editing");
-                });
+                ui.label("Native workstation");
             });
         });
+        egui::TopBottomPanel::top("transport-bar").show(ctx, |ui| self.ide.transport_toolbar(ui));
         if reset {
             self.dock = default_dock();
         }
@@ -218,7 +238,7 @@ impl eframe::App for Desktop {
         });
     }
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        eframe::set_value(storage, "desktop-layout-v1", &self.dock);
+        eframe::set_value(storage, "desktop-layout-v2", &self.dock);
         eframe::set_value(storage, "desktop-recent-v1", &self.ide.recent);
     }
 }

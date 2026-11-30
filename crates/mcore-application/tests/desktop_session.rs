@@ -287,3 +287,109 @@ fn sidecar_diagnostics_and_open_generation() {
             .any(|d| d.range.path == assertions.display().to_string() && d.range.start.line == 2)
     );
 }
+
+#[test]
+fn workstation_note_and_routing_transactions_preserve_modules() {
+    use mcore_application::ApplicationCommand as C;
+    let f = Fixture::new();
+    let mut s = EditingSession::open(&f.0).unwrap();
+    let original = s.buffers()[&f.entry()].clone();
+    let module = s.buffers()[&f.module()].clone();
+    let q = |n, d| Rational::new(n, d).unwrap();
+    s.structural(
+        0,
+        C::AddEvent {
+            track_id: "track:lead".into(),
+            position: q(1, 7),
+            duration: q(2, 7),
+            degree: 18,
+            velocity: q(3, 5),
+            pan: q(-1, 3),
+            source_event: None,
+            performance: mcore_domain::PerformanceGesture::DEFAULT,
+        },
+    )
+    .unwrap();
+    let added = s.buffers()[&f.entry()].clone();
+    assert!(added.contains("for i in 0..8"));
+    assert_eq!(s.buffers()[&f.module()], module);
+    let event = "event:lead.gui-00000";
+    let n = s
+        .valid()
+        .unwrap()
+        .1
+        .document()
+        .tracks
+        .iter()
+        .flat_map(|t| t.notes())
+        .find(|n| n.id().as_str() == event)
+        .unwrap();
+    assert_eq!(n.start().value(), q(1, 7));
+    assert_eq!(n.duration().value(), q(2, 7));
+    assert_eq!(n.pan().get(), q(-1, 3));
+    s.structural_many(
+        s.revision(),
+        vec![
+            C::SetEventPosition {
+                event_id: event.into(),
+                position: q(3, 7),
+            },
+            C::SetEventDegree {
+                event_id: event.into(),
+                degree: 20,
+            },
+        ],
+    )
+    .unwrap();
+    s.undo().unwrap();
+    validate(&mut s);
+    assert_eq!(s.buffers()[&f.entry()], added);
+    s.undo().unwrap();
+    validate(&mut s);
+    assert_eq!(s.buffers()[&f.entry()], original);
+    s.redo().unwrap();
+    validate(&mut s);
+    s.append_declaration(
+        s.revision(),
+        "bus alt = group(output: master, gain: 1/2, pan: 0)",
+    )
+    .unwrap();
+    s.structural_many(
+        s.revision(),
+        vec![
+            C::SetTrackOutput {
+                track_id: "track:lead".into(),
+                output: "bus:alt".into(),
+            },
+            C::SetBusPan {
+                bus_id: "bus:alt".into(),
+                pan: q(-1, 3),
+            },
+        ],
+    )
+    .unwrap();
+    let before = s.buffers().clone();
+    let rev = s.revision();
+    assert!(
+        s.structural_many(
+            rev,
+            vec![
+                C::SetBusPan {
+                    bus_id: "bus:alt".into(),
+                    pan: q(1, 3)
+                },
+                C::SetBusOutput {
+                    bus_id: "bus:alt".into(),
+                    output: "bus:alt".into()
+                }
+            ]
+        )
+        .is_err()
+    );
+    assert_eq!(s.buffers(), &before);
+    assert_eq!(s.revision(), rev);
+    let expected = s.valid().unwrap().1.document().clone();
+    s.save(None).unwrap();
+    assert_eq!(load_project(&f.0).unwrap().document(), &expected);
+    assert_eq!(fs::read_to_string(f.module()).unwrap(), module);
+}

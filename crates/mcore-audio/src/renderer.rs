@@ -1,6 +1,78 @@
 use crate::reload::{ReloadBlockState, ReloadReceiver};
 use mcore_capture::{CaptureProcessor, CapturedBus};
-use mcore_engine::{ProcessError, SineEngine};
+use mcore_engine::{PreparedReset, ProcessError, SineEngine};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+
+/// Bounded single-writer transport telemetry. Frame is the rendered cursor,
+/// not the hardware DAC cursor. The UI never accesses the renderer itself.
+pub struct TransportControl {
+    paused: AtomicBool,
+    frame: AtomicI64,
+    blocks: AtomicU64,
+    peak: AtomicU32,
+    bus_peaks: [AtomicU32; mcore_scheduler::MAX_MIXER_BUSES],
+    plugin_processed: AtomicU64,
+    plugin_bypassed: AtomicU64,
+    plugin_failed: AtomicU64,
+}
+impl Default for TransportControl {
+    fn default() -> Self {
+        Self {
+            paused: AtomicBool::new(false),
+            frame: AtomicI64::new(0),
+            blocks: AtomicU64::new(0),
+            peak: AtomicU32::new(0),
+            bus_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
+            plugin_processed: AtomicU64::new(0),
+            plugin_bypassed: AtomicU64::new(0),
+            plugin_failed: AtomicU64::new(0),
+        }
+    }
+}
+impl TransportControl {
+    pub fn pause(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Release);
+    }
+    pub fn paused(&self) -> bool {
+        self.paused.load(Ordering::Acquire)
+    }
+    pub fn frame(&self) -> i64 {
+        self.frame.load(Ordering::Acquire)
+    }
+    pub fn blocks(&self) -> u64 {
+        self.blocks.load(Ordering::Acquire)
+    }
+    pub fn peak(&self) -> f32 {
+        f32::from_bits(self.peak.load(Ordering::Relaxed))
+    }
+    pub fn bus_peak(&self, index: usize) -> Option<f32> {
+        self.bus_peaks
+            .get(index)
+            .map(|p| f32::from_bits(p.load(Ordering::Relaxed)))
+    }
+    pub fn plugin_counts(&self) -> (u64, u64, u64) {
+        (
+            self.plugin_processed.load(Ordering::Relaxed),
+            self.plugin_bypassed.load(Ordering::Relaxed),
+            self.plugin_failed.load(Ordering::Relaxed),
+        )
+    }
+    fn record_plugins(&self, processed: u64, bypassed: u64, failed: u64) {
+        self.plugin_processed
+            .fetch_add(processed, Ordering::Relaxed);
+        self.plugin_bypassed.fetch_add(bypassed, Ordering::Relaxed);
+        self.plugin_failed.fetch_add(failed, Ordering::Relaxed);
+    }
+    fn record(&self, frame: i64, peak: f32, buses: &[f32]) {
+        for (cell, value) in self.bus_peaks.iter().zip(buses) {
+            cell.store(value.to_bits(), Ordering::Relaxed);
+        }
+        self.peak.store(peak.to_bits(), Ordering::Relaxed);
+        self.frame.store(frame, Ordering::Release);
+        self.blocks.fetch_add(1, Ordering::Release);
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PlaybackMode {
@@ -8,13 +80,14 @@ pub enum PlaybackMode {
     Loop,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum RenderState {
+    #[default]
     Playing,
     Finished,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RenderBlockReport {
     pub output_frames: usize,
     pub engine_frames: usize,
@@ -42,6 +115,8 @@ pub struct RealtimeRenderer {
     finished: bool,
     reload: Option<ReloadReceiver>,
     capture: Option<CaptureProcessor>,
+    control: Option<Arc<TransportControl>>,
+    loop_point: Option<PreparedReset>,
 }
 
 impl RealtimeRenderer {
@@ -88,9 +163,70 @@ impl RealtimeRenderer {
             finished: false,
             reload,
             capture,
+            control: None,
+            loop_point: None,
         })
     }
 
+    /// A finite range with explicit reset semantics. Only available without hot-reload;
+    /// callers prepare a replacement renderer off-thread for new revisions.
+    pub fn controlled(
+        mut engine: SineEngine,
+        snapshot: Arc<mcore_scheduler::ExecutionSnapshot>,
+        start: i64,
+        end: i64,
+        loop_start: Option<i64>,
+        control: Arc<TransportControl>,
+    ) -> Result<Self, String> {
+        if start < 0
+            || end <= start
+            || snapshot.end_frame().is_none_or(|n| end > n)
+            || loop_start.is_some_and(|p| p < 0 || p > start)
+        {
+            return Err("invalid playback interval".into());
+        }
+        let point = PreparedReset::new(snapshot.clone(), start, engine.maximum_voices())?;
+        if !engine.reset_prepared(&point) {
+            return Err("snapshot mismatch".into());
+        }
+        let loop_point = loop_start
+            .map(|p| PreparedReset::new(snapshot, p, engine.maximum_voices()))
+            .transpose()?;
+        engine.enable_bus_meters();
+        let mut renderer = Self::new(
+            engine,
+            if loop_point.is_some() {
+                PlaybackMode::Loop
+            } else {
+                PlaybackMode::Once
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        renderer.end_frame = end;
+        renderer.loop_point = loop_point;
+        renderer.control = Some(control);
+        Ok(renderer)
+    }
+    /// Capture allocation is performed by the caller before playback starts.
+    pub fn attach_capture(&mut self, capture: CaptureProcessor) {
+        self.capture = Some(capture);
+    }
+    fn reset_loop(&mut self) {
+        if let Some(point) = &self.loop_point {
+            let ok = self.engine.reset_prepared(point);
+            debug_assert!(ok);
+        } else {
+            self.engine.reset();
+        }
+    }
+    fn paused(&self) -> bool {
+        self.control.as_ref().is_some_and(|c| c.paused()) && !self.finished
+    }
+    fn telemetry(&self, peak: f32) {
+        if let Some(c) = &self.control {
+            c.record(self.frame(), peak, self.engine.bus_peaks());
+        }
+    }
     pub const fn mode(&self) -> PlaybackMode {
         self.mode
     }
@@ -135,6 +271,16 @@ impl RealtimeRenderer {
 
         left.fill(0.0);
         right.fill(0.0);
+        if self.control.is_some() {
+            self.engine.clear_bus_meters();
+        }
+        if self.paused() {
+            self.telemetry(0.0);
+            return Ok(RenderBlockReport {
+                output_frames: left.len(),
+                ..Default::default()
+            });
+        }
         let mut offset = 0usize;
         let mut started_notes = 0u64;
         let mut stolen_voices = 0u64;
@@ -171,7 +317,7 @@ impl RealtimeRenderer {
                         break;
                     }
                     PlaybackMode::Loop => {
-                        self.engine.reset();
+                        self.reset_loop();
                         if let Some(reload) = &mut self.reload {
                             reload.transport_reset(&self.engine);
                         }
@@ -224,7 +370,7 @@ impl RealtimeRenderer {
             match self.mode {
                 PlaybackMode::Once => self.finished = true,
                 PlaybackMode::Loop => {
-                    self.engine.reset();
+                    self.reset_loop();
                     if let Some(reload) = &mut self.reload {
                         reload.transport_reset(&self.engine);
                     }
@@ -233,6 +379,20 @@ impl RealtimeRenderer {
             }
         }
 
+        if let Some(c) = &self.control {
+            c.record_plugins(
+                plugin_processed_nodes,
+                plugin_bypassed_nodes,
+                plugin_failed_nodes,
+            );
+        }
+        if self.control.is_some() {
+            self.telemetry(
+                left.iter()
+                    .chain(right.iter())
+                    .fold(0.0_f32, |p, x| p.max(x.abs())),
+            );
+        }
         Ok(RenderBlockReport {
             output_frames: left.len(),
             engine_frames: offset,
@@ -268,6 +428,16 @@ impl RealtimeRenderer {
 
         output.fill(0.0);
         let output_frames = output.len() / channels;
+        if self.control.is_some() {
+            self.engine.clear_bus_meters();
+        }
+        if self.paused() {
+            self.telemetry(0.0);
+            return Ok(RenderBlockReport {
+                output_frames,
+                ..Default::default()
+            });
+        }
         let mut offset = 0usize;
         let mut started_notes = 0u64;
         let mut stolen_voices = 0u64;
@@ -304,7 +474,7 @@ impl RealtimeRenderer {
                         break;
                     }
                     PlaybackMode::Loop => {
-                        self.engine.reset();
+                        self.reset_loop();
                         if let Some(reload) = &mut self.reload {
                             reload.transport_reset(&self.engine);
                         }
@@ -358,7 +528,7 @@ impl RealtimeRenderer {
             match self.mode {
                 PlaybackMode::Once => self.finished = true,
                 PlaybackMode::Loop => {
-                    self.engine.reset();
+                    self.reset_loop();
                     if let Some(reload) = &mut self.reload {
                         reload.transport_reset(&self.engine);
                     }
@@ -367,6 +537,16 @@ impl RealtimeRenderer {
             }
         }
 
+        if let Some(c) = &self.control {
+            c.record_plugins(
+                plugin_processed_nodes,
+                plugin_bypassed_nodes,
+                plugin_failed_nodes,
+            );
+        }
+        if self.control.is_some() {
+            self.telemetry(output.iter().fold(0.0_f32, |p, x| p.max(x.abs())));
+        }
         Ok(RenderBlockReport {
             output_frames,
             engine_frames: offset,
@@ -498,6 +678,60 @@ mod tests {
             )],
             arrangement: None,
         }
+    }
+
+    #[test]
+    fn controlled_range_pause_resume_and_exact_loop() {
+        let document = document_with_duration(Rational::new(1, 100).unwrap());
+        let snapshot =
+            Arc::new(prepare_snapshot(&document, SampleRate::new(1000).unwrap()).unwrap());
+        let engine = SineEngine::new(snapshot.clone(), 4).unwrap();
+        let control = Arc::new(super::TransportControl::default());
+        let mut r =
+            RealtimeRenderer::controlled(engine, snapshot, 2, 7, Some(2), control.clone()).unwrap();
+        let mut left = [0.0; 12];
+        let mut right = [0.0; 12];
+        let report = r.process_stereo(&mut left, &mut right).unwrap();
+        assert_eq!(report.engine_frames, 12);
+        assert_eq!(report.completed_loops, 2);
+        assert_eq!(control.frame(), 4);
+        control.pause(true);
+        let mut interleaved = [1.0; 8];
+        assert_eq!(
+            r.process_interleaved(&mut interleaved)
+                .unwrap()
+                .engine_frames,
+            0
+        );
+        assert_eq!(interleaved, [0.0; 8]);
+        assert_eq!(control.frame(), 4);
+        assert_eq!(control.peak(), 0.0);
+        control.pause(false);
+        assert_eq!(
+            r.process_interleaved(&mut [0.0; 6])
+                .unwrap()
+                .completed_loops,
+            1
+        );
+        assert_eq!(control.frame(), 2);
+        assert_eq!(control.blocks(), 3);
+    }
+
+    #[test]
+    fn controlled_once_stops_at_range_boundary() {
+        let document = document_with_duration(Rational::new(1, 100).unwrap());
+        let snapshot =
+            Arc::new(prepare_snapshot(&document, SampleRate::new(1000).unwrap()).unwrap());
+        let engine = SineEngine::new(snapshot.clone(), 4).unwrap();
+        let control = Arc::new(super::TransportControl::default());
+        let mut r =
+            RealtimeRenderer::controlled(engine, snapshot, 3, 8, None, control.clone()).unwrap();
+        let mut samples = [1.0; 14];
+        let report = r.process_interleaved(&mut samples).unwrap();
+        assert_eq!(report.state, RenderState::Finished);
+        assert_eq!(report.engine_frames, 5);
+        assert_eq!(control.frame(), 8);
+        assert_eq!(&samples[10..], &[0.0; 4]);
     }
 
     #[test]

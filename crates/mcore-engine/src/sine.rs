@@ -446,12 +446,56 @@ pub struct SineEngine {
     mixer: MixerRuntime,
     plugins: PluginGraphRuntime,
     spatial_source_blocks: Vec<Vec<StereoFrame>>,
+    meter_enabled: bool,
+    bus_peaks: [f32; mcore_scheduler::MAX_MIXER_BUSES],
     master_left: Vec<f32>,
     master_right: Vec<f32>,
     output_blocks: Vec<Vec<f32>>,
     next_note: usize,
     frame: i64,
     stolen_voices: u64,
+}
+
+/// A reset point computed on a control thread, not in the audio callback.
+/// Only the matching immutable snapshot can consume it.
+pub struct PreparedReset {
+    snapshot: Arc<ExecutionSnapshot>,
+    frame: i64,
+    next: usize,
+    active: Vec<usize>,
+}
+
+impl PreparedReset {
+    pub fn new(
+        snapshot: Arc<ExecutionSnapshot>,
+        frame: i64,
+        voices: usize,
+    ) -> Result<Self, String> {
+        if frame < 0 || snapshot.end_frame().is_none_or(|end| frame >= end) {
+            return Err("reset point outside playback interval".into());
+        }
+        let next = snapshot
+            .notes()
+            .partition_point(|n| n.performance_gate().on_frame < frame);
+        let mut active = Vec::new();
+        for (i, note) in snapshot.notes()[..next].iter().enumerate() {
+            if note.performance_gate().off_frame > frame {
+                if active.len() >= voices {
+                    return Err("too many active notes at reset point".into());
+                }
+                active.push(i);
+            }
+        }
+        Ok(Self {
+            snapshot,
+            frame,
+            next,
+            active,
+        })
+    }
+    pub fn frame(&self) -> i64 {
+        self.frame
+    }
 }
 
 impl SineEngine {
@@ -514,6 +558,8 @@ impl SineEngine {
             mixer,
             plugins,
             spatial_source_blocks: vec![vec![StereoFrame::ZERO; block_frames]; spatial_sources],
+            meter_enabled: false,
+            bus_peaks: [0.0; mcore_scheduler::MAX_MIXER_BUSES],
             master_left: vec![0.0; block_frames],
             master_right: vec![0.0; block_frames],
             output_blocks: vec![vec![0.0; block_frames]; output_channels],
@@ -525,6 +571,15 @@ impl SineEngine {
         Ok(engine)
     }
 
+    pub fn enable_bus_meters(&mut self) {
+        self.meter_enabled = true;
+    }
+    pub fn clear_bus_meters(&mut self) {
+        self.bus_peaks.fill(0.0);
+    }
+    pub fn bus_peaks(&self) -> &[f32] {
+        &self.bus_peaks[..self.snapshot.mixer().buses().len()]
+    }
     pub fn snapshot(&self) -> &ExecutionSnapshot {
         &self.snapshot
     }
@@ -883,6 +938,14 @@ impl SineEngine {
             let (mixed, captured, mixer_report) = self
                 .mixer
                 .finish_frame_with_tap(self.snapshot.mixer(), tap_bus);
+            if self.meter_enabled {
+                for i in 0..self.snapshot.mixer().buses().len() {
+                    let sample = self.mixer.post_fader_bus(i);
+                    self.bus_peaks[i] = self.bus_peaks[i]
+                        .max(sample.left.abs())
+                        .max(sample.right.abs());
+                }
+            }
             if let Some(capture) = capture.as_deref_mut() {
                 if let Some(captured) = captured {
                     capture.record_stereo(captured.left, captured.right);
@@ -957,6 +1020,25 @@ impl SineEngine {
     }
 
     pub fn reset(&mut self) {
+        self.reset_state(0);
+        self.prepare_current_frame();
+    }
+
+    /// Reset DSP history, then restore only voices active at the prepared point.
+    /// The active list is bounded by the voice pool. No seek scan in the callback.
+    pub fn reset_prepared(&mut self, point: &PreparedReset) -> bool {
+        if !Arc::ptr_eq(&self.snapshot, &point.snapshot) || point.active.len() > self.voices.len() {
+            return false;
+        }
+        self.reset_state(point.frame);
+        self.next_note = point.next;
+        for &index in &point.active {
+            self.activate(index, point.frame);
+        }
+        true
+    }
+
+    fn reset_state(&mut self, frame: i64) {
         self.physics.reset();
         self.physics_failed = false;
         self.voices.fill(Voice::default());
@@ -964,11 +1046,10 @@ impl SineEngine {
             body.reset();
         }
         self.next_note = 0;
-        self.frame = 0;
+        self.frame = frame;
         self.stolen_voices = 0;
         self.mixer.reset(self.snapshot.mixer());
         self.plugins.reset();
-        self.prepare_current_frame();
     }
 
     fn prepare_transport_epoch(&mut self) {

@@ -130,6 +130,16 @@ pub fn render_snapshot_to_wav(
     output: impl AsRef<Path>,
     options: WavRenderOptions,
 ) -> Result<RenderReport, WavRenderError> {
+    render_snapshot_to_wav_controlled(snapshot, output, options, |_, _| true)
+}
+
+/// Callback runs on the rendering worker; false cancels before publication.
+pub fn render_snapshot_to_wav_controlled(
+    snapshot: Arc<ExecutionSnapshot>,
+    output: impl AsRef<Path>,
+    options: WavRenderOptions,
+    mut progress: impl FnMut(u64, u64) -> bool,
+) -> Result<RenderReport, WavRenderError> {
     validate_output_path(output.as_ref())?;
     if options.maximum_voices == 0 {
         return Err(WavRenderError::ZeroVoices);
@@ -185,6 +195,9 @@ pub fn render_snapshot_to_wav(
     let mut accumulator = RenderAccumulator::new(options.encoding);
 
     while remaining > 0 {
+        if !progress(output_frames - remaining, output_frames) {
+            return Err(WavRenderError::Cancelled);
+        }
         let frames = usize::try_from(remaining.min(block_frames as u64))
             .map_err(|_| WavRenderError::FrameCountOutsideU64)?;
         let samples = frames
@@ -223,6 +236,9 @@ pub fn render_snapshot_to_wav(
         .map_err(|error| WavRenderError::Io(error.into_error()))?;
     file.sync_all().map_err(WavRenderError::Io)?;
     drop(file);
+    if !progress(output_frames, output_frames) {
+        return Err(WavRenderError::Cancelled);
+    }
     temporary.publish(&output, options.overwrite)?;
 
     let sample_count = output_frames.saturating_mul(u64::from(output_channels));
@@ -522,6 +538,7 @@ impl Drop for TemporaryOutput {
 
 #[derive(Debug)]
 pub enum WavRenderError {
+    Cancelled,
     ZeroVoices,
     ZeroBlockSize,
     EmptySnapshot,
@@ -547,6 +564,7 @@ pub enum WavRenderError {
 impl fmt::Display for WavRenderError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Cancelled => write!(formatter, "render cancelled before publication"),
             Self::ZeroVoices => write!(formatter, "maximum voice count must be greater than zero"),
             Self::ZeroBlockSize => write!(formatter, "offline render block size must be positive"),
             Self::EmptySnapshot => write!(formatter, "cannot render an empty execution snapshot"),
@@ -615,7 +633,8 @@ impl Error for WavRenderError {
             Self::Engine(error) => Some(error),
             Self::Process(error) => Some(error),
             Self::Io(error) => Some(error),
-            Self::ZeroVoices
+            Self::Cancelled
+            | Self::ZeroVoices
             | Self::ZeroBlockSize
             | Self::EmptySnapshot
             | Self::EndsBeforeTransportEpoch
@@ -758,6 +777,30 @@ mod tests {
 
     fn u32_at(bytes: &[u8], offset: usize) -> u32 {
         u32::from_le_bytes(bytes[offset..offset + 4].try_into().expect("four bytes"))
+    }
+
+    #[test]
+    fn cancelled_render_never_publishes_or_overwrites() {
+        let directory = TestDirectory::new();
+        let output = directory.join("cancel.wav");
+        let result = super::render_snapshot_to_wav_controlled(
+            snapshot(16),
+            &output,
+            options(WavEncoding::Float32, 0),
+            |_, _| false,
+        );
+        assert!(matches!(result, Err(WavRenderError::Cancelled)));
+        assert!(!output.exists());
+        assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 0);
+        fs::write(&output, b"original").unwrap();
+        let result = super::render_snapshot_to_wav_controlled(
+            snapshot(16),
+            &output,
+            WavRenderOptions::new(WavEncoding::Float32, 8, 0, true).unwrap(),
+            |_, _| false,
+        );
+        assert!(matches!(result, Err(WavRenderError::Cancelled)));
+        assert_eq!(fs::read(&output).unwrap(), b"original");
     }
 
     #[test]
