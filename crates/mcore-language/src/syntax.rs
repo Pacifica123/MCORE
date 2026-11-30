@@ -20,6 +20,8 @@ pub enum SyntaxTokenKind {
     Arrow,
     Dot,
     Minus,
+    Plus,
+    Percent,
     Unknown,
     EndOfFile,
 }

@@ -1,4 +1,5 @@
 use crate::lexer::lex;
+use crate::scalar::{Dimension, Quantity};
 use crate::{
     ArrangementDeclaration, ArrangementSectionSyntax, ArrangementTransitionKindSyntax,
     ArrangementTransitionSyntax, AudioAssetDeclaration, AutomationDeclaration,
@@ -8,6 +9,8 @@ use crate::{
     SyntaxToken, SyntaxTokenKind, SyntaxTree, TextSpan, TrackDeclaration, TrackStatement,
     Transform, TuningDeclaration,
 };
+use mcore_domain::Rational;
+use std::collections::HashMap;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParseOutput {
@@ -31,6 +34,8 @@ pub fn parse(path: impl Into<String>, source: impl Into<String>) -> ParseOutput 
             source: &source,
             tokens: &tokens,
             cursor: 0,
+            constants: HashMap::new(),
+            scalar_depth: 0,
             diagnostics,
         };
         let declarations = parser.parse_document();
@@ -48,6 +53,8 @@ struct Parser<'a> {
     source: &'a str,
     tokens: &'a [SyntaxToken],
     cursor: usize,
+    constants: HashMap<String, Quantity>,
+    scalar_depth: usize,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -56,7 +63,10 @@ impl Parser<'_> {
         let mut declarations = Vec::new();
         while !self.at(SyntaxTokenKind::EndOfFile) {
             let before = self.cursor;
-            let declaration = if self.at_keyword("audio") {
+            let declaration = if self.at_keyword("const") {
+                self.parse_constant();
+                None
+            } else if self.at_keyword("audio") {
                 self.parse_audio_asset().map(Declaration::AudioAsset)
             } else if self.at_keyword("tuning") {
                 self.parse_tuning().map(Declaration::Tuning)
@@ -148,8 +158,7 @@ impl Parser<'_> {
         self.expect(SyntaxTokenKind::Comma, "expected ',' after tuning period")?;
         self.expect_keyword("reference")?;
         self.expect(SyntaxTokenKind::Colon, "expected ':' after reference field")?;
-        let reference_hz = self.parse_rational()?;
-        self.expect_keyword("Hz")?;
+        let reference_hz = self.parse_as(Dimension::HZ, 1, false)?;
         let end = self
             .expect(
                 SyntaxTokenKind::RightParenthesis,
@@ -174,8 +183,7 @@ impl Parser<'_> {
         let definition = if self.at_keyword("tempo") {
             self.expect_keyword("tempo")?;
             self.expect(SyntaxTokenKind::LeftParenthesis, "expected '(' after tempo")?;
-            let tempo_bpm = self.parse_rational()?;
-            self.expect_keyword("bpm")?;
+            let tempo_bpm = self.parse_as(Dimension::BPM, 60, false)?;
             self.expect(
                 SyntaxTokenKind::RightParenthesis,
                 "expected ')' after tempo",
@@ -218,7 +226,7 @@ impl Parser<'_> {
                 self.bump();
                 self.expect_keyword("phase")?;
                 self.expect(SyntaxTokenKind::LeftParenthesis, "expected '(' after phase")?;
-                let phase = self.parse_rational()?;
+                let phase = self.parse_as(Dimension::BEATS, 1, true)?;
                 self.expect(
                     SyntaxTokenKind::RightParenthesis,
                     "expected ')' after phase",
@@ -303,7 +311,17 @@ impl Parser<'_> {
                 self.bump();
                 continue;
             }
-            let (value, span) = self.parse_signed_integer()?;
+            let (value, span) = if key.text.ends_with("_mhz") {
+                self.parse_integer_as(Dimension::HZ, 1000)?
+            } else if key.text.ends_with("_hz") {
+                self.parse_integer_as(Dimension::HZ, 1)?
+            } else if key.text.ends_with("_ms") {
+                self.parse_integer_as(Dimension::TIME, 1000)?
+            } else if key.text.ends_with("_cents") {
+                self.parse_integer_as(Dimension::CENTS, 1)?
+            } else {
+                self.parse_signed_integer()?
+            };
             if matches!(key.text.as_str(), "pitch_start_cents" | "pitch_end_cents") {
                 if !(-1200..=1200).contains(&value) {
                     self.error(span, "MCL103", "pitch offset must be in -1200..=1200 cents");
@@ -428,17 +446,12 @@ impl Parser<'_> {
                         SyntaxTokenKind::Colon,
                         "expected ':' before sample root frequency",
                     )?;
-                    let token = self.expect(
-                        SyntaxTokenKind::Integer,
-                        "expected positive root frequency in Hz",
-                    )?;
-                    root_hz = std::num::NonZeroU32::new(self.parse_u32_token(
-                        &token,
-                        "MCL101",
-                        "invalid root frequency",
-                    )?);
+                    let (frequency, span) = self.parse_integer_as(Dimension::HZ, 1)?;
+                    root_hz = u32::try_from(frequency)
+                        .ok()
+                        .and_then(std::num::NonZeroU32::new);
                     if root_hz.is_none() {
-                        self.error(token.span, "MCL103", "root_hz must be positive");
+                        self.error(span, "MCL103", "root_hz must be a positive u32");
                     }
                 }
                 InstrumentKindSyntax::BuiltinSampler { asset, root_hz }
@@ -598,21 +611,21 @@ impl Parser<'_> {
                     self.set_literal_field(&mut gain, field.span, value, "gain");
                 }
                 "delay" => {
-                    let literal = self.parse_rational()?;
-                    let unit = self.expect_name("expected block or beat")?;
-                    let value = if matches!(unit.text.as_str(), "beat" | "beats") {
+                    let (quantity, span) = self.parse_quantity()?;
+                    let literal = Self::literal(quantity.value, span);
+                    let value = if quantity.dimension == Dimension::BEATS {
                         self.expect_keyword("on")?;
                         let clock = self.expect_name("expected delay clock after on")?;
                         musical_delay = Some((clock, literal));
                         0
-                    } else if matches!(unit.text.as_str(), "block" | "blocks")
+                    } else if quantity.dimension == Dimension::BLOCKS
                         && literal.denominator == 1
                         && u32::try_from(literal.numerator).is_ok()
                     {
                         literal.numerator as u32
                     } else {
                         self.error(
-                            unit.span,
+                            span,
                             "MCL103",
                             "use an unsigned block count or positive beats on CLOCK",
                         );
@@ -763,7 +776,7 @@ impl Parser<'_> {
             }
             let point_start = self.expect_keyword("point")?.span;
             self.expect(SyntaxTokenKind::LeftParenthesis, "expected '(' after point")?;
-            let position = self.parse_rational()?;
+            let position = self.parse_as(Dimension::BEATS, 1, true)?;
             self.expect(
                 SyntaxTokenKind::Comma,
                 "expected ',' between point position and value",
@@ -938,7 +951,7 @@ impl Parser<'_> {
             self.expect(SyntaxTokenKind::Colon, "expected ':' after section field")?;
             match field.text.as_str() {
                 "duration" => {
-                    let value = self.parse_rational()?;
+                    let value = self.parse_as(Dimension::BEATS, 1, true)?;
                     self.set_literal_field(&mut duration, field.span, value, "duration");
                 }
                 "tracks" => {
@@ -1065,6 +1078,13 @@ impl Parser<'_> {
     }
 
     fn parse_track(&mut self) -> Option<TrackDeclaration> {
+        let outer = self.constants.clone();
+        let result = self.parse_track_inner();
+        self.constants = outer;
+        result
+    }
+
+    fn parse_track_inner(&mut self) -> Option<TrackDeclaration> {
         let start = self.expect_keyword("track")?.span;
         let name = self.expect_name("expected track name")?;
         self.expect(
@@ -1128,7 +1148,9 @@ impl Parser<'_> {
         let mut statements = Vec::new();
         while !self.at(SyntaxTokenKind::RightBrace) && !self.at(SyntaxTokenKind::EndOfFile) {
             let before = self.cursor;
-            if self.at_keyword("let") {
+            if self.at_keyword("const") {
+                self.parse_constant();
+            } else if self.at_keyword("let") {
                 if let Some(statement) = self.parse_let_statement() {
                     statements.push(statement);
                 }
@@ -1215,7 +1237,7 @@ impl Parser<'_> {
         let start = self.expect_keyword("event")?.span;
         let name = self.expect_name("expected materialized event name")?;
         self.expect_keyword("at")?;
-        let position = self.parse_rational()?;
+        let position = self.parse_as(Dimension::BEATS, 1, true)?;
         self.expect_keyword("from")?;
         let source_event = self.parse_string_literal("expected quoted source event id")?;
         self.expect(
@@ -1250,16 +1272,14 @@ impl Parser<'_> {
             )?;
             match method.text.as_str() {
                 "repeat" => {
-                    let count_token =
-                        self.expect(SyntaxTokenKind::Integer, "expected integer repeat count")?;
-                    let count = self.parse_u32_token(
-                        &count_token,
-                        "MCL101",
-                        "repeat count must fit 1..4294967295",
-                    )?;
-                    if count == 0 {
-                        self.error(count_token.span, "MCL101", "repeat count must be positive");
-                    }
+                    let (value, span) = self.parse_signed_integer()?;
+                    let count = match u32::try_from(value) {
+                        Ok(count) if count > 0 => count,
+                        _ => {
+                            self.error(span, "MCL101", "repeat count must be a positive u32");
+                            return None;
+                        }
+                    };
                     let closing = self.expect(
                         SyntaxTokenKind::RightParenthesis,
                         "expected ')' after repeat count",
@@ -1474,7 +1494,11 @@ impl Parser<'_> {
                 }
                 continue;
             }
-            let value = self.parse_rational()?;
+            let value = if field.text == "duration" {
+                self.parse_as(Dimension::BEATS, 1, true)?
+            } else {
+                self.parse_rational()?
+            };
             match field.text.as_str() {
                 "duration" => self.set_literal_field(&mut duration, field.span, value, "duration"),
                 "velocity" => self.set_literal_field(&mut velocity, field.span, value, "velocity"),
@@ -1533,7 +1557,7 @@ impl Parser<'_> {
             );
         }
         self.expect(SyntaxTokenKind::Colon, "expected ':' after rest duration")?;
-        let duration = self.parse_rational()?;
+        let duration = self.parse_as(Dimension::BEATS, 1, true)?;
         if self.at(SyntaxTokenKind::Comma) {
             self.bump();
         }
@@ -1569,43 +1593,205 @@ impl Parser<'_> {
         })
     }
 
-    fn parse_rational(&mut self) -> Option<RationalLiteral> {
-        let (numerator, start_span) = self.parse_signed_integer()?;
-        let mut denominator = 1;
-        let mut end = start_span;
-        if self.at(SyntaxTokenKind::Slash) {
-            self.bump();
-            let denominator_token =
-                self.expect(SyntaxTokenKind::Integer, "expected denominator after '/'")?;
-            denominator = match denominator_token.text.parse::<u64>() {
-                Ok(0) => {
-                    self.error(
-                        denominator_token.span,
-                        "MCL101",
-                        "rational denominator must not be zero",
-                    );
-                    1
-                }
-                Ok(value) => value,
-                Err(_) => {
-                    self.error(
-                        denominator_token.span,
-                        "MCL101",
-                        "rational denominator is too large",
-                    );
-                    1
-                }
-            };
-            end = denominator_token.span;
+    fn parse_constant(&mut self) -> Option<()> {
+        self.expect_keyword("const")?;
+        let name = self.expect_name("expected constant name")?;
+        self.expect(SyntaxTokenKind::Equals, "expected '=' after constant name")?;
+        let (value, _) = self.parse_quantity()?;
+        if self.constants.len() >= 256 || self.constants.contains_key(&name.text) {
+            self.error(
+                name.span,
+                "MCL220",
+                "duplicate/shadowed constant or too many constants",
+            );
+            return None;
         }
-        Some(RationalLiteral {
-            numerator,
-            denominator,
-            span: start_span.cover(end),
-        })
+        self.constants.insert(name.text, value);
+        Some(())
+    }
+
+    fn literal(value: Rational, span: TextSpan) -> RationalLiteral {
+        RationalLiteral {
+            numerator: value.numerator(),
+            denominator: value.denominator(),
+            span,
+        }
+    }
+
+    fn parse_as(
+        &mut self,
+        dimension: Dimension,
+        scale: i64,
+        allow_bare: bool,
+    ) -> Option<RationalLiteral> {
+        let (quantity, span) = self.parse_quantity()?;
+        if allow_bare && quantity.dimension == Dimension::SCALAR {
+            return Some(Self::literal(quantity.value, span));
+        }
+        if quantity.dimension != dimension {
+            self.error(
+                span,
+                "MCL221",
+                "quantity has the wrong dimension for this field",
+            );
+            return None;
+        }
+        match quantity.value.checked_mul(Rational::from_integer(scale)) {
+            Ok(value) => Some(Self::literal(value, span)),
+            Err(error) => {
+                self.error(span, "MCL222", error.to_string());
+                None
+            }
+        }
+    }
+
+    fn parse_rational(&mut self) -> Option<RationalLiteral> {
+        self.parse_as(Dimension::SCALAR, 1, true)
     }
 
     fn parse_signed_integer(&mut self) -> Option<(i64, TextSpan)> {
+        self.parse_integer_as(Dimension::SCALAR, 1)
+    }
+
+    fn parse_integer_as(&mut self, dimension: Dimension, scale: i64) -> Option<(i64, TextSpan)> {
+        let literal = self.parse_as(dimension, scale, true)?;
+        if literal.denominator != 1 {
+            self.error(literal.span, "MCL221", "expected an exact integer");
+            return None;
+        }
+        Some((literal.numerator, literal.span))
+    }
+
+    fn parse_quantity(&mut self) -> Option<(Quantity, TextSpan)> {
+        if self.scalar_depth >= 64 {
+            self.error_current("MCL223", "scalar nesting exceeds 64");
+            return None;
+        }
+        self.scalar_depth += 1;
+        let start = self.current().span;
+        let result = self.parse_quantity_inner().map(|value| {
+            (
+                value,
+                start.cover(self.previous_significant_span().unwrap_or(start)),
+            )
+        });
+        self.scalar_depth -= 1;
+        result
+    }
+
+    fn parse_quantity_inner(&mut self) -> Option<Quantity> {
+        let value = self.parse_binary(0)?;
+        if matches!(
+            self.current().text.as_str(),
+            "Hz" | "s" | "ms" | "beat" | "beats" | "bpm" | "cent" | "cents" | "block" | "blocks"
+        ) {
+            let unit = self.bump();
+            if let Some(value) = value.unit(&unit.text) {
+                return Some(value);
+            }
+            self.error(
+                unit.span,
+                "MCL221",
+                "unit suffix requires a dimensionless value",
+            );
+            return None;
+        }
+        Some(value)
+    }
+
+    fn parse_binary(&mut self, minimum: u8) -> Option<Quantity> {
+        let mut left = self.parse_scalar_atom()?;
+        loop {
+            let precedence = match self.current().kind {
+                SyntaxTokenKind::Plus | SyntaxTokenKind::Minus => 1,
+                SyntaxTokenKind::Star | SyntaxTokenKind::Slash | SyntaxTokenKind::Percent => 2,
+                _ => break,
+            };
+            if precedence < minimum {
+                break;
+            }
+            let op = self.bump();
+            // The legacy rational denominator is u64 (not i64). Preserve its full range.
+            let large_denominator =
+                if op.kind == SyntaxTokenKind::Slash && self.at(SyntaxTokenKind::Integer) {
+                    self.current()
+                        .text
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|value| *value > i64::MAX as u64)
+                } else {
+                    None
+                };
+            let (operator, right) = if let Some(denominator) = large_denominator {
+                self.bump();
+                ("*", Quantity::scalar(Rational::new(1, denominator).ok()?))
+            } else {
+                (op.text.as_str(), self.parse_binary(precedence + 1)?)
+            };
+            match left.binary(operator, right) {
+                Some(value) => left = value,
+                None => {
+                    self.error(op.span, "MCL222", "invalid arithmetic: dimension mismatch, division by zero, noninteger remainder, or overflow");
+                    return None;
+                }
+            }
+        }
+        Some(left)
+    }
+
+    fn parse_scalar_atom(&mut self) -> Option<Quantity> {
+        if self.at(SyntaxTokenKind::LeftParenthesis) {
+            self.bump();
+            let (value, _) = self.parse_quantity()?;
+            self.expect(
+                SyntaxTokenKind::RightParenthesis,
+                "expected ')' after scalar expression",
+            )?;
+            return Some(value);
+        }
+        if self.at(SyntaxTokenKind::Identifier) {
+            let name = self.bump();
+            if let Some(value) = self.constants.get(&name.text) {
+                return Some(*value);
+            }
+            self.error(
+                name.span,
+                "MCL220",
+                format!("unknown scalar {:?}", name.text),
+            );
+            return None;
+        }
+        if self.at(SyntaxTokenKind::Minus) {
+            let next = self.tokens[self.significant_index() + 1..]
+                .iter()
+                .find(|token| !token.kind.is_trivia());
+            if next.is_some_and(|token| token.kind != SyntaxTokenKind::Integer) {
+                let minus = self.bump();
+                // Use the same bounded atom recursion as parenthesized expressions.
+                if self.scalar_depth >= 64 {
+                    self.error(minus.span, "MCL223", "scalar nesting exceeds 64");
+                    return None;
+                }
+                self.scalar_depth += 1;
+                let value = self.parse_scalar_atom();
+                self.scalar_depth -= 1;
+                let mut value = value?;
+                value.value = match Rational::ZERO.checked_sub(value.value) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        self.error(minus.span, "MCL222", error.to_string());
+                        return None;
+                    }
+                };
+                return Some(value);
+            }
+        }
+        // Preserve the legacy signed literal, including i64::MIN.
+        let (value, _) = self.parse_integer_literal()?;
+        Some(Quantity::scalar(Rational::from_integer(value)))
+    }
+
+    fn parse_integer_literal(&mut self) -> Option<(i64, TextSpan)> {
         let minus = if self.at(SyntaxTokenKind::Minus) {
             Some(self.bump())
         } else {
@@ -1820,7 +2006,8 @@ impl Parser<'_> {
 
     fn recover_top_level(&mut self) {
         while !self.at(SyntaxTokenKind::EndOfFile) {
-            if self.at_keyword("audio")
+            if self.at_keyword("const")
+                || self.at_keyword("audio")
                 || self.at_keyword("tuning")
                 || self.at_keyword("clock")
                 || self.at_keyword("instrument")
@@ -1839,6 +2026,7 @@ impl Parser<'_> {
     fn recover_track_statement(&mut self) {
         while !self.at(SyntaxTokenKind::EndOfFile)
             && !self.at(SyntaxTokenKind::RightBrace)
+            && !self.at_keyword("const")
             && !self.at_keyword("let")
             && !self.at_keyword("play")
             && !self.at_keyword("event")

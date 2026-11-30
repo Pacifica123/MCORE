@@ -6,6 +6,14 @@ pub(crate) const MAX_AUTOMATION_POINTS: usize = 100_000;
 
 const ENTRIES: &[(&str, &str)] = &[
     (
+        "const",
+        r#"{"name":"const","signature":"const NAME = SCALAR","returns":"binding","contract":"Immutable, declaration order, top-level or track-local; exact rationals.","example":"const speed = 1/64 beats"}"#,
+    ),
+    (
+        "scalar",
+        r#"{"name":"scalar","signature":"INTEGER | NAME | (SCALAR) | SCALAR +|-|*|/|% SCALAR [UNIT]","returns":"quantity","contract":"Exact arithmetic. + and - require equal dimensions; % requires scalar integers. Units Hz,s,ms,beats,bpm,cents,blocks; group each unit-bearing operand. Subtraction requires spaces around - for hyphenated identifiers.","example":"const frequency = 1 / (2 ms)"}"#,
+    ),
+    (
         "audio",
         r#"{"name":"audio","signature":"audio NAME = wav(PATH)","returns":"declaration","contract":"Project-relative WAV path.","example":"audio glass = wav(\"assets/glass.wav\")"}"#,
     ),

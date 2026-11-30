@@ -60,6 +60,8 @@ impl Lexer<'_> {
                 '=' => self.single(SyntaxTokenKind::Equals),
                 '/' => self.single(SyntaxTokenKind::Slash),
                 '*' => self.single(SyntaxTokenKind::Star),
+                '+' => self.single(SyntaxTokenKind::Plus),
+                '%' => self.single(SyntaxTokenKind::Percent),
                 '.' => self.single(SyntaxTokenKind::Dot),
                 '-' if self.remaining().starts_with("->") => {
                     self.advance_char();

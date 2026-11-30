@@ -12,6 +12,7 @@ pub use contract::describe_language;
 mod diagnostic;
 mod lexer;
 mod parser;
+mod scalar;
 mod syntax;
 
 pub use compile::{CompilationOutput, compile};
